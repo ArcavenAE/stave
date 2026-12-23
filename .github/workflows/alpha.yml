@@ -196,19 +196,16 @@ jobs:
       - name: Create prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGN_RESULT: ${{ needs.sign-and-notarize.result }}
         run: |
           TAG="${{ needs.build.outputs.tag }}"
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --prerelease \
-            --title "$TAG" \
-            --notes "$(cat <<NOTES
-          Automated alpha release.
-
-          **Cargo version:** ${{ needs.build.outputs.version }}
-          **Commit:** ${{ github.sha }}
-          **Signed:** ${{ needs.sign-and-notarize.result == 'success' && 'Yes (Apple Developer ID, notarized)' || 'No (unsigned)' }}
-
+          # An unsigned build stays a draft. The tap's sync job skips drafts.
+          DRAFT=false
+          if [[ "$SIGN_RESULT" != "success" ]]; then
+            DRAFT=true
+            echo "::warning::signing was skipped, so ${TAG} is a draft and is not published"
+          fi
+          INSTALL="$(cat <<TEXT
           Install via Homebrew:
               brew install ArcavenAE/tap/stave
 
@@ -218,6 +215,25 @@ jobs:
           To track the alpha channel with mise, add to mise.toml:
               [tools]
               "github:ArcavenAE/stave" = { version = "latest", prerelease = true }
+          TEXT
+          )"
+          if [[ "$DRAFT" == "true" ]]; then
+            INSTALL="This build is unsigned and stays a draft. Publishing it by hand would ship it through the Homebrew tap."
+          fi
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --draft="$DRAFT" \
+            --title "$TAG" \
+            --notes "$(cat <<NOTES
+          Automated alpha release.
+
+          **Cargo version:** ${{ needs.build.outputs.version }}
+          **Commit:** ${{ github.sha }}
+          **Signed:** ${{ needs.sign-and-notarize.result == 'success' && 'Yes (Apple Developer ID, notarized)' || 'No (unsigned)' }}
+
+          ${INSTALL}
           NOTES
           )" \
             dist/*
@@ -227,8 +243,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release list --repo "${{ github.repository }}" \
-            --json tagName,isPrerelease \
-            --jq '[.[] | select(.isPrerelease)] | sort_by(.tagName) | reverse | .[30:] | .[].tagName' \
+            --json tagName,isPrerelease,isDraft \
+            --jq '[.[] | select(.isPrerelease and (.isDraft | not))] | sort_by(.tagName) | reverse | .[30:] | .[].tagName' \
           | while read -r tag; do
               echo "Deleting old prerelease: $tag"
               gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
@@ -244,7 +260,7 @@ jobs:
       !cancelled() &&
       needs.build.result == 'success' &&
       needs.create-prerelease.result == 'success' &&
-      (needs.sign-and-notarize.result == 'success' || needs.sign-and-notarize.result == 'skipped')
+      needs.sign-and-notarize.result == 'success'
     permissions:
       contents: read
       id-token: write
