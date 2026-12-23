@@ -196,11 +196,19 @@ jobs:
       - name: Create prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGN_RESULT: ${{ needs.sign-and-notarize.result }}
         run: |
           TAG="${{ needs.build.outputs.tag }}"
+          # An unsigned build stays a draft. The tap's sync job skips drafts.
+          DRAFT=false
+          if [[ "$SIGN_RESULT" != "success" ]]; then
+            DRAFT=true
+            echo "::warning::signing was skipped, so ${TAG} is a draft and is not published"
+          fi
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --prerelease \
+            --draft="$DRAFT" \
             --title "$TAG" \
             --notes "$(cat <<NOTES
           Automated alpha release.
@@ -230,6 +238,9 @@ jobs:
             --json tagName,isPrerelease \
             --jq '[.[] | select(.isPrerelease)] | sort_by(.tagName) | reverse | .[30:] | .[].tagName' \
           | while read -r tag; do
+              if [[ "$(gh release view "$tag" --repo "${{ github.repository }}" --json isDraft --jq .isDraft)" == "true" ]]; then
+                continue
+              fi
               echo "Deleting old prerelease: $tag"
               gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
             done
@@ -244,7 +255,7 @@ jobs:
       !cancelled() &&
       needs.build.result == 'success' &&
       needs.create-prerelease.result == 'success' &&
-      (needs.sign-and-notarize.result == 'success' || needs.sign-and-notarize.result == 'skipped')
+      needs.sign-and-notarize.result == 'success'
     permissions:
       contents: read
       id-token: write
