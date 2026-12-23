@@ -205,18 +205,7 @@ jobs:
             DRAFT=true
             echo "::warning::signing was skipped, so ${TAG} is a draft and is not published"
           fi
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --prerelease \
-            --draft="$DRAFT" \
-            --title "$TAG" \
-            --notes "$(cat <<NOTES
-          Automated alpha release.
-
-          **Cargo version:** ${{ needs.build.outputs.version }}
-          **Commit:** ${{ github.sha }}
-          **Signed:** ${{ needs.sign-and-notarize.result == 'success' && 'Yes (Apple Developer ID, notarized)' || 'No (unsigned)' }}
-
+          INSTALL="$(cat <<TEXT
           Install via Homebrew:
               brew install ArcavenAE/tap/stave
 
@@ -226,6 +215,25 @@ jobs:
           To track the alpha channel with mise, add to mise.toml:
               [tools]
               "github:ArcavenAE/stave" = { version = "latest", prerelease = true }
+          TEXT
+          )"
+          if [[ "$DRAFT" == "true" ]]; then
+            INSTALL="This build is unsigned and stays a draft. Publishing it by hand would ship it through the Homebrew tap."
+          fi
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --prerelease \
+            --target "${{ github.sha }}" \
+            --draft="$DRAFT" \
+            --title "$TAG" \
+            --notes "$(cat <<NOTES
+          Automated alpha release.
+
+          **Cargo version:** ${{ needs.build.outputs.version }}
+          **Commit:** ${{ github.sha }}
+          **Signed:** ${{ needs.sign-and-notarize.result == 'success' && 'Yes (Apple Developer ID, notarized)' || 'No (unsigned)' }}
+
+          ${INSTALL}
           NOTES
           )" \
             dist/*
@@ -235,12 +243,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release list --repo "${{ github.repository }}" \
-            --json tagName,isPrerelease \
-            --jq '[.[] | select(.isPrerelease)] | sort_by(.tagName) | reverse | .[30:] | .[].tagName' \
+            --json tagName,isPrerelease,isDraft \
+            --jq '[.[] | select(.isPrerelease and (.isDraft | not))] | sort_by(.tagName) | reverse | .[30:] | .[].tagName' \
           | while read -r tag; do
-              if [[ "$(gh release view "$tag" --repo "${{ github.repository }}" --json isDraft --jq .isDraft)" == "true" ]]; then
-                continue
-              fi
               echo "Deleting old prerelease: $tag"
               gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
             done

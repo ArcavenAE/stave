@@ -320,7 +320,10 @@ Since 2026-12-23 `alpha.yml` no longer updates the tap; the tap's own sync
 job publishes the alpha formula (#57). The tap's sync job is scheduled
 every 15 minutes and can run later; delays of up to 27 minutes have been
 seen. If signing is skipped, the alpha stays a draft release, which is not
-downloadable by Homebrew, mise or anyone else without write access.
+downloadable by Homebrew, mise or anyone else without write access. A draft
+that someone publishes by hand does reach Homebrew: the tap's sync takes any
+release that is not a draft, and checks an attestation only when one is
+attached.
 
 ---
 
