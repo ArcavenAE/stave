@@ -238,19 +238,6 @@ jobs:
           )" \
             dist/*
 
-      - name: Clean old prereleases (keep 30)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -o pipefail
-          gh release list --repo "${{ github.repository }}" \
-            --limit 1000 --json tagName,isPrerelease,isDraft,publishedAt \
-            --jq '[.[] | select(.isPrerelease and (.isDraft | not) and (.tagName | startswith("alpha-")))] | sort_by(.publishedAt) | reverse | .[30:] | .[].tagName' \
-          | while read -r tag; do
-              echo "Deleting old prerelease: $tag"
-              gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
-            done
-
   attest:
     name: Attest Alpha Provenance
     needs: [build, sign-and-notarize, create-prerelease]
@@ -289,3 +276,34 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: 'release-assets/*'
+
+  prune:
+    name: Clean old prereleases
+    needs: [create-prerelease, attest]
+    # A job of its own, so a failed release list cannot fail create-prerelease
+    # and skip attest. attest is skipped when signing is off; cleanup still runs.
+    if: |
+      !cancelled() &&
+      needs.create-prerelease.result == 'success' &&
+      (needs.attest.result == 'success' || needs.attest.result == 'skipped')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Clean old prereleases (keep 30)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh release list --repo "${{ github.repository }}" \
+            --limit 1000 --json tagName,isPrerelease,isDraft,publishedAt \
+            --jq '[.[] | select(.isPrerelease and (.isDraft | not) and (.tagName | startswith("alpha-")))] | sort_by(.publishedAt) | reverse | .[30:] | .[].tagName' \
+          | while read -r tag; do
+              echo "Deleting old prerelease: $tag"
+              gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
+            done
