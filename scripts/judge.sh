@@ -473,7 +473,7 @@ cmd_diverge() {
         runbooks_judged: ($all | map(.runbook) | unique | length),
         judge_steps: ($all | length),
         comparable_steps: ($matched | length),
-        judge_only_steps: ($all | length) - ($matched | length),
+        judge_only_steps: (($all | length) - ($matched | length)),
         agree: ($matched | map(select(.j == .e)) | length),
         judge_harsher: ($matched | map(select(.j < .e)) | length),
         judge_softer: ($matched | map(select(.j > .e)) | length),
