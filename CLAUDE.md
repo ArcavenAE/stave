@@ -34,7 +34,7 @@ live tenant by default. Third sibling of sidestep and bloomctl.
 
 ## Build / Run / Test
 
-Requires: Rust 1.85+ (Edition 2024), `just`, nightly rustfmt.
+Requires: Rust 1.89+ (Edition 2024), `just`, nightly rustfmt.
 
 ```sh
 just build              # cargo build --workspace
@@ -67,7 +67,7 @@ so every consumer inherits them.
 
 ## Conventions
 
-- **Language:** Rust, edition 2024, MSRV 1.85.
+- **Language:** Rust, edition 2024, MSRV 1.89.
 - **No unsafe:** `#![forbid(unsafe_code)]` everywhere.
 - **Auth:** OAuth2 client-credentials. client_id via flag → env
   (`STAVE_CLIENT_ID`) → config; client_secret via env
