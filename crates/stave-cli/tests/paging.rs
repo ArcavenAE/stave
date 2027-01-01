@@ -568,3 +568,39 @@ async fn an_empty_array_or_a_zero_total_is_a_whole_list() {
         assert!(!err.contains("cut"), "{controls}: {err}");
     }
 }
+
+/// `controls` is reported whole: exit 0 and nothing said.
+async fn assert_whole(controls: Value) {
+    let out = list_one(controls.clone()).await;
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{controls}: {err}");
+    assert!(!err.contains("cut"), "{controls}: {err}");
+}
+
+#[tokio::test]
+async fn a_total_equal_to_what_arrived_is_whole_without_page_info() {
+    let mut one = nested(1, Some(1), false);
+    one.as_object_mut().unwrap().remove("pageInfo");
+    assert_whole(one).await;
+}
+
+#[tokio::test]
+async fn a_total_equal_to_what_arrived_is_whole_with_bad_page_data() {
+    for page_info in [json!({}), json!({"hasNextPage": "yes"}), Value::Null] {
+        assert_whole(hundred_of(Some(100), Some(page_info))).await;
+    }
+}
+
+#[tokio::test]
+async fn null_nodes_with_a_zero_total_and_no_page_info_is_whole() {
+    assert_whole(json!({"totalCount": 0, "nodes": null})).await;
+}
+
+#[tokio::test]
+async fn more_pages_is_cut_even_when_the_total_equals_what_arrived() {
+    let out = list_one(nested(100, Some(100), true)).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("controls is cut"), "{err}");
+}
