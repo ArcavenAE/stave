@@ -6,8 +6,12 @@
 # substantiate that a control is not merely enabled but actually
 # running; a control enabled and failing every run reads the same as a
 # healthy one on `enabled` alone.
-query ListControls($first: Int, $after: String) {
-  controls(first: $first, after: $after) {
+#
+# `filterBy` is bound so one framework's controls can be paged in full
+# (bd aae-orc-yet2); `list_security_frameworks` only nests the first 100.
+# Left unset, the argument is not sent.
+query ListControls($first: Int, $after: String, $filterBy: ControlFilters) {
+  controls(first: $first, after: $after, filterBy: $filterBy) {
     nodes {
       id
       name

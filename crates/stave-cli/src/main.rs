@@ -556,6 +556,13 @@ struct ListArgs {
     #[arg(long, value_name = "DUR")]
     since: Option<String>,
 
+    /// Only the controls of one security framework, by the `id` of its
+    /// `security_framework` record. Applies to `list control`. An empty
+    /// answer may mean the framework has no controls, or that the id did not
+    /// match: whether the API accepts an id here is not confirmed.
+    #[arg(long, value_name = "ID")]
+    framework: Option<String>,
+
     /// Tenant GraphQL endpoint override.
     #[arg(long, value_name = "URL")]
     api_url: Option<String>,
@@ -569,8 +576,7 @@ struct ListArgs {
 #[command(
     long_about = "List a kind, then keep the records whose search field contains the query \
                   (case-insensitive substring).\n\n\
-                  This is a v0.1 client-side fallback: the curated list operations do not yet \
-                  carry server-side filter variables (charter F2). Kinds with no declared \
+                  Every search filters on the client side (charter F2). Kinds with no declared \
                   search field error and point at `stave list | stave filter` instead.\n\n\
                   As with `list`, a matching record whose nested list is cut or may be is \
                   written, named on stderr, and exits 3. A list that stops before its end \
@@ -2166,22 +2172,45 @@ fn run_list(args: ListArgs) -> anyhow::Result<()> {
     // costs an API request.
     let since = build_since_program(spec, args.since.as_deref())?;
     let now = chrono_now();
+    let server_filter = framework_filter(spec, args.framework.as_deref())?;
 
     block_on(stream_kind(
         spec,
         args.api_url.as_deref(),
         args.no_audit,
         "list",
-        args.limit,
-        // `--since` filters client-side, so with one in play the page
-        // size must not be derived from the limit.
-        since.is_some(),
+        PageRequest {
+            limit: args.limit,
+            server_filter,
+            // `--since` filters client-side, so with one in play the page
+            // size must not be derived from the limit.
+            filtered: since.is_some(),
+        },
         |record| match &since {
             None => Ok(true),
             Some(program) => cel::evaluate(program, record, now, "<--since predicate>")
                 .map_err(|e| anyhow!("{e}")),
         },
     ))
+}
+
+/// The server-side filter for `--framework`, refused on any kind but
+/// `control` before a request is made.
+fn framework_filter(spec: &KindSpec, framework: Option<&str>) -> anyhow::Result<Option<Value>> {
+    let Some(framework) = framework else {
+        return Ok(None);
+    };
+    // An empty id is refused here, before a request is made.
+    if framework.trim().is_empty() {
+        return Err(anyhow!("--framework needs an id, and this one is empty"));
+    }
+    if spec.name != kinds::KIND_CONTROL {
+        return Err(anyhow!(
+            "--framework applies to `list control`, not `list {}`",
+            spec.name
+        ));
+    }
+    Ok(Some(json!({ "securityFramework": [framework] })))
 }
 
 fn run_search(args: SearchArgs) -> anyhow::Result<()> {
@@ -2201,9 +2230,12 @@ fn run_search(args: SearchArgs) -> anyhow::Result<()> {
         args.api_url.as_deref(),
         args.no_audit,
         "search",
-        args.limit,
-        // Every search is a client-side substring pass (charter F2).
-        true,
+        PageRequest {
+            limit: args.limit,
+            server_filter: None,
+            // Every search is a client-side substring pass (charter F2).
+            filtered: true,
+        },
         |record| {
             let Some(haystack) = record.get(search_field).and_then(Value::as_str) else {
                 return Ok(false);
@@ -2228,6 +2260,16 @@ fn run_get(args: GetArgs) -> anyhow::Result<()> {
     ))
 }
 
+/// What one `list` or `search` asks of the connection.
+struct PageRequest {
+    /// How many records to write.
+    limit: usize,
+    /// The connection's `filterBy`, applied by the API.
+    server_filter: Option<Value>,
+    /// A client-side predicate drops records, so fetch whole pages.
+    filtered: bool,
+}
+
 /// Page one kind's curated list operation, wrapping each node as a
 /// stream record and writing the ones `keep` accepts. All pages of a
 /// single invocation share one audit trace ID so a miner can see the
@@ -2237,10 +2279,14 @@ async fn stream_kind(
     api_url: Option<&str>,
     no_audit: bool,
     verb_phase: &'static str,
-    limit: usize,
-    filtered: bool,
+    request: PageRequest,
     mut keep: impl FnMut(&Record) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
+    let PageRequest {
+        limit,
+        server_filter,
+        filtered,
+    } = request;
     let op = ops::find(spec.list_operation).map_err(|e| anyhow!("{e}"))?;
     let client = Client::from_env_with_api_url(api_url)
         .await
@@ -2279,6 +2325,9 @@ async fn stream_kind(
         variables.insert("first".to_string(), json!(page));
         if let Some(cursor) = &after {
             variables.insert("after".to_string(), json!(cursor));
+        }
+        if let Some(filter_by) = &server_filter {
+            variables.insert("filterBy".to_string(), filter_by.clone());
         }
         let variables = Value::Object(variables);
 
@@ -2324,6 +2373,13 @@ async fn stream_kind(
             for line in cuts {
                 eprintln!("stave: record {id}: nested list {line}");
                 cut += 1;
+            }
+            if let Some(command) = full_list_command(spec, &id, record.get("controls")) {
+                eprintln!(
+                    "stave: record {id}: to list its controls, repeat any --profile or \
+                     --api-url you gave (that the filter accepts an id is not confirmed): \
+                     {command}"
+                );
             }
             if emitted >= limit {
                 break;
@@ -2391,12 +2447,48 @@ async fn stream_kind(
             }
         }
     }
+    // `--framework` with nothing back looks like an empty framework, and
+    // whether the filter takes an id has not been shown against the API.
+    if server_filter.is_some() && index == 0 && limit > 0 && !stopped_early {
+        eprintln!(
+            "stave: no control matched this framework id; check the id, and whether the API \
+             accepts an id here is not confirmed."
+        );
+    }
     // Pages fetched up to the caller's own limit are the whole answer.
     let stopped_early = stopped_early && emitted < limit;
     if stopped_early || cut > 0 {
         return Err(PartialRead { stopped_early, cut }.into());
     }
     Ok(())
+}
+
+/// The command that pages a cut framework's controls in full, or `None`
+/// when this record has no cut list that stave can page.
+fn full_list_command(spec: &KindSpec, id: &str, controls: Option<&Value>) -> Option<String> {
+    if spec.name != kinds::KIND_SECURITY_FRAMEWORK {
+        return None;
+    }
+    let wrapper = json!({ "controls": controls? });
+    if cut_lists(&wrapper).is_empty() {
+        return None;
+    }
+    // An id is offered only when it works as the option's value: one shell
+    // word, not empty, and not readable as another option.
+    let plain = !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+    if !plain {
+        return None;
+    }
+    // The total is the limit to ask for, so it has to be one that is known
+    // and that covers more than what arrived.
+    let controls = controls?;
+    let received = controls.get("nodes").and_then(Value::as_array)?.len() as u64;
+    let total = controls.get("totalCount").and_then(Value::as_u64)?;
+    (total > received).then(|| format!("stave list control --framework {id} --limit {total}"))
 }
 
 /// One description per list on `item` that is not known to be whole.

@@ -42,8 +42,18 @@ impl Sequence {
 }
 
 impl Respond for Sequence {
-    fn respond(&self, _: &Request) -> ResponseTemplate {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
         let n = self.served.fetch_add(1, Ordering::SeqCst);
+        // A later request must ask for what follows the page before it.
+        let previous = n
+            .checked_sub(1)
+            .and_then(|i| self.pages.get(i).or(self.pages.last()));
+        if let Some(cursor) = previous.and_then(offered_cursor) {
+            let sent: Value = serde_json::from_slice(&request.body).expect("json body");
+            if sent["variables"]["after"] != cursor {
+                return ResponseTemplate::new(500).set_body_string("wrong after cursor");
+            }
+        }
         let body = self
             .pages
             .get(n)
@@ -51,6 +61,14 @@ impl Respond for Sequence {
             .expect("Sequence needs at least one page");
         ResponseTemplate::new(200).set_body_json(body)
     }
+}
+
+/// The cursor a page says to continue from, if it has another page.
+fn offered_cursor(page: &Value) -> Option<&str> {
+    page["data"].as_object()?.values().find_map(|connection| {
+        let info = &connection["pageInfo"];
+        (info["hasNextPage"] == true).then(|| info["endCursor"].as_str())?
+    })
 }
 
 async fn serve(server: &MockServer, pages: Vec<Value>) {
@@ -878,5 +896,232 @@ async fn the_callers_limit_reached_on_a_faulty_page_exits_zero() {
             stderr_of(&out)
         );
         assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
+    }
+}
+
+fn control(id: &str) -> Value {
+    json!({"id": id, "name": format!("control {id}")})
+}
+
+/// `stave list` with `args` against a mock that serves `pages`.
+async fn list_with(server: &MockServer, args: &[&str], pages: Vec<Value>) -> std::process::Output {
+    serve(server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .arg("list")
+        .args(args)
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+async fn variables_sent(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .expect("requests are recorded")
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("json body");
+            body["variables"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_frameworks_controls_are_listed_through_every_page() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control", "--framework", "framework_01", "--limit", "10"],
+        vec![
+            connection_page("controls", vec![control("control_01")], Some("cursor_1")),
+            connection_page("controls", vec![control("control_02")], None),
+        ],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["control_01", "control_02"]);
+    let sent = variables_sent(&server).await;
+    assert_eq!(sent.len(), 2);
+    for variables in sent {
+        assert_eq!(
+            variables["filterBy"],
+            json!({"securityFramework": ["framework_01"]}),
+            "every page carries the filter"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_control_list_without_a_framework_sends_no_filter() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control"],
+        vec![connection_page(
+            "controls",
+            vec![control("control_01")],
+            None,
+        )],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let sent = variables_sent(&server).await;
+    assert!(sent[0].get("filterBy").is_none(), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn a_framework_on_another_kind_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["issue", "--framework", "framework_01"],
+        vec![connection_page("issuesV2", vec![], None)],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("--framework applies to `list control`"),
+        "stderr says where the option applies: {err}"
+    );
+    assert!(variables_sent(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_cut_controls_list_names_the_command_that_lists_them_all() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(139), true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("stave list control --framework framework_01 --limit 139"),
+        "{err}"
+    );
+}
+
+const NO_CONTROL_MATCHED: &str = "no control matched this framework id";
+
+#[tokio::test]
+async fn an_empty_framework_answer_is_not_left_to_read_as_no_controls() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control", "--framework", "framework_01"],
+        vec![connection_page("controls", vec![], None)],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an empty framework can be true: {err}"
+    );
+    assert_eq!(err.matches(NO_CONTROL_MATCHED).count(), 1, "{err}");
+    assert!(err.contains("not confirmed"), "{err}");
+}
+
+#[tokio::test]
+async fn the_empty_answer_note_needs_the_option_and_an_empty_answer() {
+    for (args, records) in [
+        (vec!["control"], vec![]),
+        (
+            vec!["control", "--framework", "framework_01"],
+            vec![control("control_01")],
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let out = list_with(
+            &server,
+            &args,
+            vec![connection_page("controls", records, None)],
+        )
+        .await;
+        let err = stderr_of(&out);
+        assert!(!err.contains(NO_CONTROL_MATCHED), "{args:?}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn no_command_is_offered_for_an_id_that_would_not_work_as_an_argument() {
+    for id in ["", "-framework", "--help"] {
+        let out = list_frameworks(vec![connection_page(
+            "securityFrameworks",
+            vec![framework(id, nested(100, Some(139), true))],
+            None,
+        )])
+        .await;
+
+        let err = stderr_of(&out);
+        assert!(err.contains("39 missing"), "still reported cut: {err}");
+        assert!(!err.contains("--framework"), "{id:?}: {err}");
+    }
+}
+
+#[test]
+fn help_says_what_an_empty_framework_answer_can_mean() {
+    let out = run(Sandbox::new().cmd().args(["list", "--help"]));
+    let help = stdout_of(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(help.contains("not confirmed"), "{help}");
+}
+
+async fn controls_note(controls: Value) -> String {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", controls)],
+        None,
+    )])
+    .await;
+    stderr_of(&out)
+}
+
+#[tokio::test]
+async fn no_command_is_offered_without_a_total_above_what_arrived() {
+    for controls in [
+        nested(100, None, true),
+        nested(100, Some(100), true),
+        nested(100, Some(90), true),
+    ] {
+        let err = controls_note(controls).await;
+        assert!(err.contains("controls is cut"), "still reported cut: {err}");
+        assert!(!err.contains("--framework"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn the_offered_command_says_what_it_cannot_promise() {
+    let err = controls_note(nested(100, Some(139), true)).await;
+    for said in ["not confirmed", "--profile", "--api-url"] {
+        assert!(err.contains(said), "{said}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_framework_id_is_refused_before_any_request() {
+    for id in ["", "  "] {
+        let server = MockServer::start().await;
+        let out = list_with(
+            &server,
+            &["control", "--framework", id],
+            vec![connection_page("controls", vec![], None)],
+        )
+        .await;
+
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{id:?}: {err}");
+        assert!(err.contains("--framework needs an id"), "{id:?}: {err}");
+        assert!(variables_sent(&server).await.is_empty(), "{id:?}");
     }
 }
