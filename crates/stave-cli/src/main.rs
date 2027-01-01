@@ -11,7 +11,7 @@
 //! stdout carries the contract (JSONL records, GraphQL documents, JSON
 //! payloads). Prose, prompts, and diagnostics go to stderr. Exit codes:
 //! 0 success, 1 operation failure, 2 argv/usage error, 3 records written
-//! but a list nested inside one of them is cut.
+//! but a list nested inside one of them is cut or may be.
 
 #![forbid(unsafe_code)]
 
@@ -42,7 +42,7 @@ const MAX_PAGE_SIZE: usize = 500;
 const MAX_EMPTY_PAGES: usize = 10;
 
 /// Exit status when every record was written but at least one carries a
-/// nested list with more pages than stave fetched. Distinct from 1, so a
+/// nested list that is cut or may be. Distinct from 1, so a
 /// caller can tell a partial answer from a failed call.
 const EXIT_NESTED_CUT: u8 = 3;
 
@@ -55,7 +55,7 @@ impl std::fmt::Display for NestedCut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} nested list(s) cut. The records were written, but they are not the whole \
+            "{} nested list(s) cut or possibly cut. The records were written, but they are not the whole \
              answer: stave does not follow a nested list's cursor.",
             self.0
         )
@@ -552,8 +552,8 @@ struct ListArgs {
                   This is a v0.1 client-side fallback: the curated list operations do not yet \
                   carry server-side filter variables (charter F2). Kinds with no declared \
                   search field error and point at `stave list | stave filter` instead.\n\n\
-                  As with `list`, a matching record whose nested list is cut is written, named \
-                  on stderr, and exits 3.\n\n\
+                  As with `list`, a matching record whose nested list is cut or may be is \
+                  written, named on stderr, and exits 3.\n\n\
                   Examples:\n  \
                   stave search project platform\n  \
                   stave search issue exposure --limit 5"
@@ -2343,10 +2343,11 @@ async fn stream_kind(
 /// A field is a list here when it is an object with `pageInfo`, or with
 /// `nodes` and no key beyond `nodes`, `pageInfo` and `totalCount`, so a JSON
 /// blob with its own `nodes` key is left alone. It is cut when `hasNextPage`
-/// is true or `totalCount` is above the nodes received, and may be cut when
-/// the page data is missing or malformed, or when there is no `nodes` array
-/// and no `totalCount` of 0 to say the list is empty. Only fields directly on
-/// the record are looked at; no curated query nests a list deeper.
+/// is true or `totalCount` is above the nodes received. Otherwise a
+/// `totalCount` equal to what was received is whole, whatever the page data
+/// says. With neither, it may be cut when the page data is missing or
+/// malformed, or when there is no `nodes` array. Only fields directly on the
+/// record are looked at; no curated query nests a list deeper.
 fn cut_lists(item: &Value) -> Vec<String> {
     let Some(fields) = item.as_object() else {
         return Vec::new();
@@ -2377,10 +2378,11 @@ fn cut_lists(item: &Value) -> Vec<String> {
                 (None, Some(true)) => Some(format!(
                     "{name} is cut: {received} received, missing count unknown"
                 )),
+                _ if total == Some(received as u64) => None,
                 (None, None) => Some(format!(
                     "{name} may be cut: {received} received, page data missing or malformed"
                 )),
-                (None, Some(false)) if nodes.is_none() && total != Some(0) => Some(format!(
+                (None, Some(false)) if nodes.is_none() => Some(format!(
                     "{name} may be cut: nothing received, and nothing says the list is empty"
                 )),
                 (None, Some(false)) => None,
