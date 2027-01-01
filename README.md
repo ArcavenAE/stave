@@ -82,8 +82,8 @@ stave api --query ./my-query.graphql --vars '{"first": 5}'   # schema-checked es
 
 Exit status: `0` success, `1` operation failure, `2` usage error, `3` for
 `list` and `search` when the records were written but a list nested inside
-one of them (a framework's controls) has more than stave fetched. stderr
-names each cut list and how many items are missing.
+one of them (a framework's controls) is cut, or may be. stderr names each
+such list and, when the response allows it, how many items are missing.
 
 ## Trademarks
 

@@ -513,8 +513,8 @@ struct ApiArgs {
                   emitted or the connection runs out, sharing one audit trace across the \
                   pages of a single call.\n\n\
                   A list nested inside a record (a framework's controls) is not paged. If \
-                  one has more than stave received, the records are still written, stderr \
-                  names each cut list, and the exit status is 3.\n\n\
+                  one has more than stave received, or may have, the records are still \
+                  written, stderr names each such list, and the exit status is 3.\n\n\
                   Examples:\n  \
                   stave list issue --limit 20\n  \
                   stave list vulnerability_finding --limit 200 | stave emit --format md\n  \
@@ -2338,8 +2338,14 @@ async fn stream_kind(
     Ok(())
 }
 
-/// One description per field of `item` that is a connection with pages
-/// left unfetched.
+/// One description per list on `item` that is not known to be whole.
+///
+/// A field is a list here when it is an object with `pageInfo`, or with
+/// `nodes` and no key beyond `nodes`, `pageInfo` and `totalCount`, so a JSON
+/// blob with its own `nodes` key is left alone. It is cut when `hasNextPage`
+/// is true or `totalCount` is above the nodes received, and may be cut when
+/// the page data is missing or malformed. Only fields directly on the record
+/// are looked at; no curated query nests a list deeper.
 fn cut_lists(item: &Value) -> Vec<String> {
     let Some(fields) = item.as_object() else {
         return Vec::new();
@@ -2347,20 +2353,37 @@ fn cut_lists(item: &Value) -> Vec<String> {
     fields
         .iter()
         .filter_map(|(name, value)| {
-            let received = value.get("nodes")?.as_array()?.len();
-            let more = value.get("pageInfo")?.get("hasNextPage")?.as_bool()?;
-            if !more {
+            let list = value.as_object()?;
+            let is_list = list.contains_key("pageInfo")
+                || (list.contains_key("nodes")
+                    && list.keys().all(|key| key == "nodes" || key == "totalCount"));
+            if !is_list {
                 return None;
             }
-            let missing = value
+            // A null or absent `nodes` is nothing received.
+            let received = list
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let missing = list
                 .get("totalCount")
                 .and_then(Value::as_u64)
                 .and_then(|total| total.checked_sub(received as u64))
                 .filter(|n| *n > 0);
-            Some(match missing {
-                Some(n) => format!("{name} is cut: {received} received, {n} missing"),
-                None => format!("{name} is cut: {received} received, missing count unknown"),
-            })
+            let more = list
+                .get("pageInfo")
+                .and_then(|page| page.get("hasNextPage"))
+                .and_then(Value::as_bool);
+            match (missing, more) {
+                (Some(n), _) => Some(format!("{name} is cut: {received} received, {n} missing")),
+                (None, Some(true)) => Some(format!(
+                    "{name} is cut: {received} received, missing count unknown"
+                )),
+                (None, None) => Some(format!(
+                    "{name} may be cut: {received} received, page data missing or malformed"
+                )),
+                (None, Some(false)) => None,
+            }
         })
         .collect()
 }

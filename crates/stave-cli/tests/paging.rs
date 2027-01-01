@@ -530,3 +530,12 @@ async fn an_ordinary_object_with_a_nodes_key_is_not_a_list() {
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("cut"), "{err}");
 }
+
+#[tokio::test]
+async fn a_whole_list_with_no_total_still_exits_zero() {
+    let out = list_one(nested(100, None, false)).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("cut"), "{err}");
+}
