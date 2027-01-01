@@ -455,3 +455,78 @@ async fn whole_nested_lists_still_exit_zero() {
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("is cut"), "{err}");
 }
+
+/// `list` over one framework whose `controls` field is `controls`.
+async fn list_one(controls: Value) -> std::process::Output {
+    list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", controls)],
+        None,
+    )])
+    .await
+}
+
+fn hundred_of(total: Option<usize>, page_info: Option<Value>) -> Value {
+    let mut connection = nested(100, total, false);
+    match page_info {
+        Some(page_info) => connection["pageInfo"] = page_info,
+        None => {
+            connection.as_object_mut().unwrap().remove("pageInfo");
+        }
+    }
+    connection
+}
+
+#[tokio::test]
+async fn a_total_above_what_was_received_is_a_cut_list() {
+    for page_info in [
+        Some(json!({"hasNextPage": false})),
+        Some(json!({"hasNextPage": null})),
+        Some(Value::Null),
+        None,
+    ] {
+        let out = list_one(hundred_of(Some(139), page_info.clone())).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{page_info:?}: {err}");
+        assert!(err.contains("39 missing"), "{page_info:?}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_page_data_says_the_list_may_be_cut() {
+    for page_info in [
+        Some(json!({})),
+        Some(json!({"hasNextPage": "yes"})),
+        Some(Value::Null),
+        None,
+    ] {
+        let out = list_one(hundred_of(None, page_info.clone())).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{page_info:?}: {err}");
+        assert!(err.contains("controls may be cut"), "{page_info:?}: {err}");
+        assert_eq!(ids(&stdout_of(&out)), ["framework_01"]);
+    }
+}
+
+#[tokio::test]
+async fn null_or_absent_nodes_with_more_pages_count_as_none_received() {
+    let page_info = json!({"hasNextPage": true, "endCursor": "inner_cursor"});
+    for controls in [
+        json!({"totalCount": 139, "nodes": null, "pageInfo": page_info}),
+        json!({"totalCount": 139, "pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{controls}: {err}");
+        assert!(err.contains("0 received, 139 missing"), "{controls}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_object_with_a_nodes_key_is_not_a_list() {
+    let out = list_one(json!({"nodes": 3, "name": "cluster"})).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("cut"), "{err}");
+}
