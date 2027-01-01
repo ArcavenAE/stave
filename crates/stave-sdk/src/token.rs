@@ -62,10 +62,10 @@ impl CachedToken {
 /// Resolve the token-cache file path. Env override → XDG state dir →
 /// `~/.stave` fallback (macOS has no XDG state dir by default).
 pub fn cache_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var(TOKEN_CACHE_DIR_ENV) {
-        if !p.is_empty() {
-            return Some(PathBuf::from(p).join("token.json"));
-        }
+    if let Ok(p) = std::env::var(TOKEN_CACHE_DIR_ENV)
+        && !p.is_empty()
+    {
+        return Some(PathBuf::from(p).join("token.json"));
     }
     dirs::state_dir()
         .map(|d| d.join("stave"))
@@ -166,10 +166,10 @@ pub async fn cached_or_mint(
     client_id: &str,
     client_secret: &str,
 ) -> Result<CachedToken> {
-    if let Some(cached) = read_cache() {
-        if cached.is_fresh(token_url, client_id) {
-            return Ok(cached);
-        }
+    if let Some(cached) = read_cache()
+        && cached.is_fresh(token_url, client_id)
+    {
+        return Ok(cached);
     }
     let minted = mint(http, token_url, client_id, client_secret).await?;
     write_cache(&minted)?;

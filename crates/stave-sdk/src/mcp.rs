@@ -55,10 +55,10 @@ pub fn resolve_url() -> Result<String> {
             return Ok(v.to_string());
         }
     }
-    if let Some(cfg) = auth::read_config()? {
-        if let Some(u) = cfg.mcp.url.filter(|u| !u.trim().is_empty()) {
-            return Ok(u.trim().to_string());
-        }
+    if let Some(cfg) = auth::read_config()?
+        && let Some(u) = cfg.mcp.url.filter(|u| !u.trim().is_empty())
+    {
+        return Ok(u.trim().to_string());
     }
     Ok(DEFAULT_MCP_URL.to_string())
 }
@@ -208,10 +208,10 @@ fn parse_rpc_body(body: &str) -> Result<Value> {
             if data.is_empty() {
                 continue;
             }
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if v.get("jsonrpc").is_some() {
-                    return Ok(v);
-                }
+            if let Ok(v) = serde_json::from_str::<Value>(data)
+                && v.get("jsonrpc").is_some()
+            {
+                return Ok(v);
             }
         }
     }

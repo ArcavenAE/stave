@@ -1686,10 +1686,10 @@ fn ops_list(filter: Option<&str>) -> anyhow::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for (idx, op) in ops::all().iter().enumerate() {
-        if let Some(n) = &needle {
-            if !op.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !op.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let record = Record::wrap(
             "operation",
@@ -1731,10 +1731,10 @@ fn ops_permissions(filter: Option<&str>) -> anyhow::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for (idx, op) in ops::all().iter().enumerate() {
-        if let Some(n) = &needle {
-            if !op.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !op.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let effects = op.effects.map(|e| {
             json!({
@@ -2363,15 +2363,16 @@ async fn stream_kind(
             }
             None => {
                 // A missing list was reported above.
-                if has_nodes && emitted < limit {
-                    if let Some(fault) = page_fault(&data, op.root_field) {
-                        eprintln!(
-                            "stave: {}: {fault}; stopping after {emitted} record(s). The read is \
+                if has_nodes
+                    && emitted < limit
+                    && let Some(fault) = page_fault(&data, op.root_field)
+                {
+                    eprintln!(
+                        "stave: {}: {fault}; stopping after {emitted} record(s). The read is \
                              incomplete.",
-                            op.root_field
-                        );
-                        stopped_early = true;
-                    }
+                        op.root_field
+                    );
+                    stopped_early = true;
                 }
                 break;
             }
@@ -3026,10 +3027,10 @@ fn mcp_tools(filter: Option<&str>) -> anyhow::Result<()> {
     let mut out = stdout.lock();
     let mut emitted = 0usize;
     for (idx, tool) in tools.iter().enumerate() {
-        if let Some(n) = &needle {
-            if !tool.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !tool.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let record = Record::wrap(
             "mcp_tool",

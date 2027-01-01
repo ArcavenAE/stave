@@ -153,13 +153,13 @@ pub struct ResolvedParam {
 /// The profile layer sits above `[auth]` rather than replacing it, so
 /// an install that predates profiles keeps working untouched.
 pub fn resolve_client_id(flag: Option<&str>) -> Result<Option<ResolvedParam>> {
-    if let Some(p) = resolve_profile()? {
-        if let Some(id) = p.client_id {
-            return Ok(Some(ResolvedParam {
-                value: id,
-                source: ParamSource::Config,
-            }));
-        }
+    if let Some(p) = resolve_profile()?
+        && let Some(id) = p.client_id
+    {
+        return Ok(Some(ResolvedParam {
+            value: id,
+            source: ParamSource::Config,
+        }));
     }
     resolve_param(flag, CLIENT_ID_ENV, |c| c.auth.client_id.clone())
 }
@@ -172,13 +172,13 @@ pub fn resolve_client_id(flag: Option<&str>) -> Result<Option<ResolvedParam>> {
 /// Service. A malformed config file IS fatal: silent failure there
 /// would mask a real auth misconfiguration.
 pub fn resolve_client_secret() -> Result<Option<ResolvedSecret>> {
-    if let Ok(v) = std::env::var(CLIENT_SECRET_ENV) {
-        if !v.is_empty() {
-            return Ok(Some(ResolvedSecret {
-                value: v,
-                source: SecretSource::Env,
-            }));
-        }
+    if let Ok(v) = std::env::var(CLIENT_SECRET_ENV)
+        && !v.is_empty()
+    {
+        return Ok(Some(ResolvedSecret {
+            value: v,
+            source: SecretSource::Env,
+        }));
     }
     if let Some(p) = resolve_profile()? {
         if let Some(v) = read_keyring_entry(&keyring_client_secret_user(&p.name)) {
@@ -231,13 +231,13 @@ pub fn resolve_api_url(flag: Option<&str>) -> Result<Option<ResolvedParam>> {
     if let Some(explicit) = resolve_param(flag, API_URL_ENV, |_| None)? {
         return Ok(Some(explicit));
     }
-    if let Some(p) = resolve_profile()? {
-        if let Some(url) = p.api_url {
-            return Ok(Some(ResolvedParam {
-                value: url,
-                source: ParamSource::Config,
-            }));
-        }
+    if let Some(p) = resolve_profile()?
+        && let Some(url) = p.api_url
+    {
+        return Ok(Some(ResolvedParam {
+            value: url,
+            source: ParamSource::Config,
+        }));
     }
     resolve_param(None, API_URL_ENV, |c| c.default.api_url.clone())
 }
@@ -474,13 +474,13 @@ fn selected_profile_name() -> Result<Option<(String, ParamSource)>> {
 
 /// Resolve the container-registry password: env → keyring → config.
 pub fn resolve_registry_password() -> Result<Option<ResolvedSecret>> {
-    if let Ok(v) = std::env::var(REGISTRY_PASSWORD_ENV) {
-        if !v.is_empty() {
-            return Ok(Some(ResolvedSecret {
-                value: v,
-                source: SecretSource::Env,
-            }));
-        }
+    if let Ok(v) = std::env::var(REGISTRY_PASSWORD_ENV)
+        && !v.is_empty()
+    {
+        return Ok(Some(ResolvedSecret {
+            value: v,
+            source: SecretSource::Env,
+        }));
     }
     if let Some(v) = read_keyring_entry(KEYRING_REGISTRY_USER) {
         return Ok(Some(ResolvedSecret {
@@ -520,15 +520,15 @@ fn resolve_param(
             }));
         }
     }
-    if let Some(cfg) = read_config()? {
-        if let Some(v) = from_config(&cfg) {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(ResolvedParam {
-                    value: trimmed.to_string(),
-                    source: ParamSource::Config,
-                }));
-            }
+    if let Some(cfg) = read_config()?
+        && let Some(v) = from_config(&cfg)
+    {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(ResolvedParam {
+                value: trimmed.to_string(),
+                source: ParamSource::Config,
+            }));
         }
     }
     Ok(None)
@@ -545,11 +545,33 @@ fn keyring_disabled() -> bool {
     std::env::var(KEYRING_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
 }
 
+/// Set the platform's credential store as the default, once. A store that is
+/// already set (a test's stand-in) is kept.
+fn ensure_store() -> keyring_core::Result<()> {
+    if keyring_core::get_default_store().is_some() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    keyring_core::set_default_store(apple_native_keyring_store::keychain::Store::new()?);
+    #[cfg(target_os = "windows")]
+    keyring_core::set_default_store(windows_native_keyring_store::Store::new()?);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    keyring_core::set_default_store(zbus_secret_service_keyring_store::Store::new()?);
+    Ok(())
+}
+
+/// The keyring item for one account: the same service and account names as
+/// earlier releases. Callers check [`keyring_disabled`] first.
+fn keyring_entry(user: &str) -> keyring_core::Result<keyring_core::Entry> {
+    ensure_store()?;
+    keyring_core::Entry::new(KEYRING_SERVICE, user)
+}
+
 fn read_keyring_entry(user: &str) -> Option<String> {
     if keyring_disabled() {
         return None;
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, user).ok()?;
+    let entry = keyring_entry(user).ok()?;
     entry.get_password().ok()
 }
 
@@ -643,8 +665,7 @@ fn store_keyring_entry(user: &str, secret: &str) -> Result<()> {
              secrets in the keyring, or provide the value via env or config instead"
         )));
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, user)
-        .map_err(|e| StaveError::Auth(format!("keyring open: {e}")))?;
+    let entry = keyring_entry(user).map_err(|e| StaveError::Auth(format!("keyring open: {e}")))?;
     entry
         .set_password(secret)
         .map_err(|e| StaveError::Auth(format!("keyring write: {e}")))?;
@@ -655,11 +676,10 @@ fn delete_keyring_entry(user: &str) -> Result<bool> {
     if keyring_disabled() {
         return Ok(false);
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, user)
-        .map_err(|e| StaveError::Auth(format!("keyring open: {e}")))?;
+    let entry = keyring_entry(user).map_err(|e| StaveError::Auth(format!("keyring open: {e}")))?;
     match entry.delete_credential() {
         Ok(()) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(keyring_core::Error::NoEntry) => Ok(false),
         Err(e) => Err(StaveError::Auth(format!("keyring delete: {e}"))),
     }
 }
@@ -813,10 +833,10 @@ impl RegistryConfig {
 /// the XDG config dir + `stave/config.toml` is used. Returns `None`
 /// only when neither override nor a home directory is discoverable.
 pub fn config_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var(CONFIG_ENV) {
-        if !p.is_empty() {
-            return Some(PathBuf::from(p));
-        }
+    if let Ok(p) = std::env::var(CONFIG_ENV)
+        && !p.is_empty()
+    {
+        return Some(PathBuf::from(p));
     }
     dirs::config_dir().map(|d| d.join("stave").join("config.toml"))
 }
