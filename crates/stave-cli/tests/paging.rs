@@ -539,3 +539,32 @@ async fn a_whole_list_with_no_total_still_exits_zero() {
     assert_eq!(out.status.code(), Some(0), "{err}");
     assert!(!err.contains("cut"), "{err}");
 }
+
+#[tokio::test]
+async fn no_nodes_and_no_total_says_the_list_may_be_cut() {
+    let page_info = json!({"hasNextPage": false});
+    for controls in [
+        json!({"nodes": null, "pageInfo": page_info}),
+        json!({"pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{controls}: {err}");
+        assert!(err.contains("controls may be cut"), "{controls}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_array_or_a_zero_total_is_a_whole_list() {
+    let page_info = json!({"hasNextPage": false});
+    for controls in [
+        json!({"nodes": [], "pageInfo": page_info}),
+        json!({"totalCount": 0, "nodes": null, "pageInfo": page_info}),
+        json!({"totalCount": 0, "pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{controls}: {err}");
+        assert!(!err.contains("cut"), "{controls}: {err}");
+    }
+}
