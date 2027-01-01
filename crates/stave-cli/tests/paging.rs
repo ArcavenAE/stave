@@ -751,3 +751,132 @@ async fn the_callers_limit_reached_as_a_cursor_repeats_still_exits_zero() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
     assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
 }
+
+// ---------------------------------------------------------------------------
+// Silent ends: the response does not show that the list is finished
+// ---------------------------------------------------------------------------
+
+/// A response whose `issuesV2` field is exactly `connection`.
+fn raw_page(connection: Value) -> Value {
+    json!({"data": {"issuesV2": connection}})
+}
+
+fn one_issue(page_info: Value) -> Value {
+    raw_page(json!({"nodes": [issue("issue_01", "A")], "pageInfo": page_info}))
+}
+
+async fn list_issues(pages: Vec<Value>, limit: &str) -> std::process::Output {
+    stave_against(pages, &["list", "issue", "--limit", limit]).await
+}
+
+fn assert_stopped(out: &std::process::Output, why: &str, case: &Value) {
+    let err = stderr_of(out);
+    assert_eq!(out.status.code(), Some(3), "{case}: {err}");
+    assert!(err.contains(why), "{case}: {err}");
+    assert!(err.contains("stopped before its end"), "{case}: {err}");
+}
+
+#[tokio::test]
+async fn more_pages_with_no_usable_cursor_fails() {
+    for page_info in [
+        json!({"hasNextPage": true}),
+        json!({"hasNextPage": true, "endCursor": null}),
+        json!({"hasNextPage": true, "endCursor": 7}),
+        json!({"hasNextPage": true, "endCursor": ""}),
+    ] {
+        // A clean last page follows, so following a bad cursor would
+        // look like success.
+        let out = list_issues(
+            vec![one_issue(page_info.clone()), issue_page("issue_02", None)],
+            "50",
+        )
+        .await;
+
+        assert_stopped(&out, "no cursor", &page_info);
+        assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_page_data_on_the_list_fails() {
+    for connection in [
+        json!({"nodes": [issue("issue_01", "A")]}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": null}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": {"endCursor": "c1"}}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": {"hasNextPage": "false"}}),
+        json!({"nodes": []}),
+    ] {
+        let out = list_issues(vec![raw_page(connection.clone())], "50").await;
+
+        assert_stopped(&out, "whether there is another page", &connection);
+    }
+}
+
+#[tokio::test]
+async fn a_response_with_no_list_of_records_fails() {
+    let done = json!({"hasNextPage": false, "endCursor": null});
+    for body in [
+        json!({"data": {}}),
+        json!({"data": null}),
+        json!({}),
+        raw_page(Value::Null),
+        raw_page(json!({"pageInfo": done})),
+        raw_page(json!({"nodes": null, "pageInfo": done})),
+        raw_page(json!({"nodes": {}, "pageInfo": done})),
+    ] {
+        let out = list_issues(vec![body.clone()], "50").await;
+
+        assert_stopped(&out, "no list of records", &body);
+    }
+}
+
+#[tokio::test]
+async fn graphql_errors_stay_an_operation_failure() {
+    let out = list_issues(
+        vec![json!({"data": {"issuesV2": null}, "errors": [{"message": "denied"}]})],
+        "50",
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+}
+
+#[tokio::test]
+async fn a_last_page_with_a_null_cursor_exits_zero() {
+    let done = json!({"hasNextPage": false, "endCursor": null});
+    for connection in [
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": done}),
+        json!({"nodes": [], "pageInfo": done}),
+    ] {
+        let out = list_issues(vec![raw_page(connection.clone())], "50").await;
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{connection}: {}",
+            stderr_of(&out)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_callers_limit_reached_on_a_faulty_page_exits_zero() {
+    // A page with no list of records cannot reach a limit, so the cursor
+    // and page data faults are the ones to pin.
+    for page_info in [
+        json!({"hasNextPage": true}),
+        json!({"hasNextPage": true, "endCursor": ""}),
+        json!({}),
+        Value::Null,
+    ] {
+        let out = list_issues(vec![one_issue(page_info.clone())], "1").await;
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{page_info}: {}",
+            stderr_of(&out)
+        );
+        assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
+    }
+}
