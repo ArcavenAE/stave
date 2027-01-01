@@ -10,8 +10,9 @@
 //!
 //! stdout carries the contract (JSONL records, GraphQL documents, JSON
 //! payloads). Prose, prompts, and diagnostics go to stderr. Exit codes:
-//! 0 success, 1 operation failure, 2 argv/usage error, 3 records written
-//! but a list nested inside one of them is cut or may be.
+//! 0 success, 1 operation failure, 2 argv/usage error, 3 a partial answer:
+//! what was read is written, but the list stopped before its end, or a
+//! list nested inside a record is cut or may be.
 
 #![forbid(unsafe_code)]
 
@@ -41,28 +42,44 @@ const MAX_PAGE_SIZE: usize = 500;
 /// otherwise page forever against a live tenant.
 const MAX_EMPTY_PAGES: usize = 10;
 
-/// Exit status when every record was written but at least one carries a
-/// nested list that is cut or may be. Distinct from 1, so a
-/// caller can tell a partial answer from a failed call.
-const EXIT_NESTED_CUT: u8 = 3;
+/// Exit status when what was read was written but it is not the whole
+/// answer: the list stopped before its end, or a record carries a nested
+/// list that is cut or may be. Distinct from 1, so a caller can tell a
+/// partial answer from a failed call.
+const EXIT_PARTIAL: u8 = 3;
 
 /// The error `stream_kind` returns for that case; `main` maps it to
-/// `EXIT_NESTED_CUT`.
+/// `EXIT_PARTIAL`.
 #[derive(Debug)]
-struct NestedCut(usize);
+struct PartialRead {
+    stopped_early: bool,
+    cut: usize,
+}
 
-impl std::fmt::Display for NestedCut {
+impl std::fmt::Display for PartialRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.stopped_early {
+            write!(
+                f,
+                "the list stopped before its end, so records may be missing. "
+            )?;
+        }
+        if self.cut > 0 {
+            write!(
+                f,
+                "{} nested list(s) cut or possibly cut: stave does not follow a nested list's \
+                 cursor. ",
+                self.cut
+            )?;
+        }
         write!(
             f,
-            "{} nested list(s) cut or possibly cut. The records were written, but they are not the whole \
-             answer: stave does not follow a nested list's cursor.",
-            self.0
+            "What was read was written, but it is not the whole answer."
         )
     }
 }
 
-impl std::error::Error for NestedCut {}
+impl std::error::Error for PartialRead {}
 
 /// Recipe names the SDK's enrichment library accepts. Mirrored here for
 /// error messages only: `enrich::Recipe::parse` stays the authority, and
@@ -511,7 +528,9 @@ struct ApiArgs {
                   `stave enrich`, and `stave emit`.\n\n\
                   stave pages the underlying GraphQL connection until --limit records are \
                   emitted or the connection runs out, sharing one audit trace across the \
-                  pages of a single call.\n\n\
+                  pages of a single call. If it stops before either, because the server \
+                  repeats a cursor or keeps sending empty pages, what was read is still \
+                  written and the exit status is 3.\n\n\
                   A list nested inside a record (a framework's controls) is not paged. If \
                   one has more than stave received, or may have, the records are still \
                   written, stderr names each such list, and the exit status is 3.\n\n\
@@ -553,7 +572,8 @@ struct ListArgs {
                   carry server-side filter variables (charter F2). Kinds with no declared \
                   search field error and point at `stave list | stave filter` instead.\n\n\
                   As with `list`, a matching record whose nested list is cut or may be is \
-                  written, named on stderr, and exits 3.\n\n\
+                  written, named on stderr, and exits 3. A list that stops before its end \
+                  also exits 3.\n\n\
                   Examples:\n  \
                   stave search project platform\n  \
                   stave search issue exposure --limit 5"
@@ -901,8 +921,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("stave: {e:#}");
-            if e.is::<NestedCut>() {
-                ExitCode::from(EXIT_NESTED_CUT)
+            if e.is::<PartialRead>() {
+                ExitCode::from(EXIT_PARTIAL)
             } else {
                 ExitCode::FAILURE
             }
@@ -2222,6 +2242,7 @@ async fn stream_kind(
 
     let mut empty_pages = 0usize;
     let mut cut = 0usize;
+    let mut stopped_early = false;
 
     while emitted < limit {
         // Page size is a fetch concern; `--limit` is an output concern.
@@ -2307,6 +2328,8 @@ async fn stream_kind(
                          record(s). The read is incomplete.",
                         op.root_field
                     );
+                    // Not a cut when the caller's own limit is already met.
+                    stopped_early = emitted < limit;
                     break;
                 }
                 if page_len == 0 {
@@ -2317,6 +2340,7 @@ async fn stream_kind(
                              stopping after {emitted} record(s). The read is incomplete.",
                             op.root_field
                         );
+                        stopped_early = true;
                         break;
                     }
                     eprintln!(
@@ -2332,8 +2356,8 @@ async fn stream_kind(
             None => break,
         }
     }
-    if cut > 0 {
-        return Err(NestedCut(cut).into());
+    if stopped_early || cut > 0 {
+        return Err(PartialRead { stopped_early, cut }.into());
     }
     Ok(())
 }
