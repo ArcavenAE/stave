@@ -989,3 +989,72 @@ async fn a_cut_controls_list_names_the_command_that_lists_them_all() {
         "{err}"
     );
 }
+
+const NO_CONTROL_MATCHED: &str = "no control matched this framework id";
+
+#[tokio::test]
+async fn an_empty_framework_answer_is_not_left_to_read_as_no_controls() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control", "--framework", "framework_01"],
+        vec![connection_page("controls", vec![], None)],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an empty framework can be true: {err}"
+    );
+    assert_eq!(err.matches(NO_CONTROL_MATCHED).count(), 1, "{err}");
+    assert!(err.contains("not confirmed"), "{err}");
+}
+
+#[tokio::test]
+async fn the_empty_answer_note_needs_the_option_and_an_empty_answer() {
+    for (args, records) in [
+        (vec!["control"], vec![]),
+        (
+            vec!["control", "--framework", "framework_01"],
+            vec![control("control_01")],
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let out = list_with(
+            &server,
+            &args,
+            vec![connection_page("controls", records, None)],
+        )
+        .await;
+        let err = stderr_of(&out);
+        assert!(!err.contains(NO_CONTROL_MATCHED), "{args:?}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn no_command_is_offered_for_an_id_that_would_not_work_as_an_argument() {
+    for id in ["", "-framework", "--help"] {
+        let out = list_frameworks(vec![connection_page(
+            "securityFrameworks",
+            vec![framework(id, nested(100, Some(139), true))],
+            None,
+        )])
+        .await;
+
+        let err = stderr_of(&out);
+        assert!(err.contains("39 missing"), "still reported cut: {err}");
+        assert!(!err.contains("--framework"), "{id:?}: {err}");
+    }
+}
+
+#[test]
+fn help_says_what_an_empty_framework_answer_can_mean() {
+    let out = run(Sandbox::new().cmd().args(["list", "--help"]));
+    let help = stdout_of(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(help.contains("not confirmed"), "{help}");
+}
