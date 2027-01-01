@@ -321,3 +321,286 @@ async fn an_unfiltered_list_still_asks_for_only_what_the_limit_needs() {
         "the second request asks only for the shortfall"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Defect C: a cut nested list is not a complete answer
+// ---------------------------------------------------------------------------
+
+/// A nested connection holding `received` of `total` items.
+fn nested(received: usize, total: Option<usize>, more: bool) -> Value {
+    let nodes: Vec<Value> = (0..received)
+        .map(|i| json!({"id": format!("item_{i:03}")}))
+        .collect();
+    let mut connection = json!({
+        "nodes": nodes,
+        "pageInfo": {"hasNextPage": more, "endCursor": "inner_cursor"},
+    });
+    if let Some(total) = total {
+        connection["totalCount"] = json!(total);
+    }
+    connection
+}
+
+fn framework(id: &str, controls: Value) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "controls": controls,
+        "cloudConfigurationRules": nested(2, Some(2), false),
+    })
+}
+
+async fn list_frameworks(pages: Vec<Value>) -> std::process::Output {
+    let server = MockServer::start().await;
+    serve(&server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .args(["list", "security_framework", "--limit", "50"])
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+#[tokio::test]
+async fn a_cut_nested_list_fails_and_counts_what_is_missing() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(139), true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list has its own exit status, not 0 and not a failed call's 1: {err}"
+    );
+    assert!(
+        err.contains("framework_01") && err.contains("controls"),
+        "stderr names the record and the list: {err}"
+    );
+    assert!(
+        err.contains("39 missing"),
+        "stderr counts what is missing: {err}"
+    );
+    assert!(
+        !err.contains("cloudConfigurationRules"),
+        "a whole list is not reported: {err}"
+    );
+    assert_eq!(ids(&stdout_of(&out)), ["framework_01"]);
+}
+
+#[tokio::test]
+async fn every_cut_record_is_named_and_the_walk_still_finishes() {
+    let out = list_frameworks(vec![
+        connection_page(
+            "securityFrameworks",
+            vec![framework("framework_01", nested(100, Some(101), true))],
+            Some("cursor_1"),
+        ),
+        connection_page(
+            "securityFrameworks",
+            vec![framework("framework_02", nested(100, Some(150), true))],
+            None,
+        ),
+    ])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list exits 3: {err}"
+    );
+    assert!(
+        err.contains("framework_01") && err.contains("1 missing"),
+        "{err}"
+    );
+    assert!(
+        err.contains("framework_02") && err.contains("50 missing"),
+        "{err}"
+    );
+    assert_eq!(ids(&stdout_of(&out)), ["framework_01", "framework_02"]);
+}
+
+#[tokio::test]
+async fn a_cut_nested_list_with_no_total_still_fails() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, None, true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list exits 3: {err}"
+    );
+    assert!(err.contains("missing count unknown"), "{err}");
+}
+
+#[tokio::test]
+async fn whole_nested_lists_still_exit_zero() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(100), false))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("is cut"), "{err}");
+}
+
+/// `list` over one framework whose `controls` field is `controls`.
+async fn list_one(controls: Value) -> std::process::Output {
+    list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", controls)],
+        None,
+    )])
+    .await
+}
+
+fn hundred_of(total: Option<usize>, page_info: Option<Value>) -> Value {
+    let mut connection = nested(100, total, false);
+    match page_info {
+        Some(page_info) => connection["pageInfo"] = page_info,
+        None => {
+            connection.as_object_mut().unwrap().remove("pageInfo");
+        }
+    }
+    connection
+}
+
+#[tokio::test]
+async fn a_total_above_what_was_received_is_a_cut_list() {
+    for page_info in [
+        Some(json!({"hasNextPage": false})),
+        Some(json!({"hasNextPage": null})),
+        Some(Value::Null),
+        None,
+    ] {
+        let out = list_one(hundred_of(Some(139), page_info.clone())).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{page_info:?}: {err}");
+        assert!(err.contains("39 missing"), "{page_info:?}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_page_data_says_the_list_may_be_cut() {
+    for page_info in [
+        Some(json!({})),
+        Some(json!({"hasNextPage": "yes"})),
+        Some(Value::Null),
+        None,
+    ] {
+        let out = list_one(hundred_of(None, page_info.clone())).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{page_info:?}: {err}");
+        assert!(err.contains("controls may be cut"), "{page_info:?}: {err}");
+        assert_eq!(ids(&stdout_of(&out)), ["framework_01"]);
+    }
+}
+
+#[tokio::test]
+async fn null_or_absent_nodes_with_more_pages_count_as_none_received() {
+    let page_info = json!({"hasNextPage": true, "endCursor": "inner_cursor"});
+    for controls in [
+        json!({"totalCount": 139, "nodes": null, "pageInfo": page_info}),
+        json!({"totalCount": 139, "pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{controls}: {err}");
+        assert!(err.contains("0 received, 139 missing"), "{controls}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_object_with_a_nodes_key_is_not_a_list() {
+    let out = list_one(json!({"nodes": 3, "name": "cluster"})).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("cut"), "{err}");
+}
+
+#[tokio::test]
+async fn a_whole_list_with_no_total_still_exits_zero() {
+    let out = list_one(nested(100, None, false)).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("cut"), "{err}");
+}
+
+#[tokio::test]
+async fn no_nodes_and_no_total_says_the_list_may_be_cut() {
+    let page_info = json!({"hasNextPage": false});
+    for controls in [
+        json!({"nodes": null, "pageInfo": page_info}),
+        json!({"pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(3), "{controls}: {err}");
+        assert!(err.contains("controls may be cut"), "{controls}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_array_or_a_zero_total_is_a_whole_list() {
+    let page_info = json!({"hasNextPage": false});
+    for controls in [
+        json!({"nodes": [], "pageInfo": page_info}),
+        json!({"totalCount": 0, "nodes": null, "pageInfo": page_info}),
+        json!({"totalCount": 0, "pageInfo": page_info}),
+    ] {
+        let out = list_one(controls.clone()).await;
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{controls}: {err}");
+        assert!(!err.contains("cut"), "{controls}: {err}");
+    }
+}
+
+/// `controls` is reported whole: exit 0 and nothing said.
+async fn assert_whole(controls: Value) {
+    let out = list_one(controls.clone()).await;
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{controls}: {err}");
+    assert!(!err.contains("cut"), "{controls}: {err}");
+}
+
+#[tokio::test]
+async fn a_total_equal_to_what_arrived_is_whole_without_page_info() {
+    let mut one = nested(1, Some(1), false);
+    one.as_object_mut().unwrap().remove("pageInfo");
+    assert_whole(one).await;
+}
+
+#[tokio::test]
+async fn a_total_equal_to_what_arrived_is_whole_with_bad_page_data() {
+    for page_info in [json!({}), json!({"hasNextPage": "yes"}), Value::Null] {
+        assert_whole(hundred_of(Some(100), Some(page_info))).await;
+    }
+}
+
+#[tokio::test]
+async fn null_nodes_with_a_zero_total_and_no_page_info_is_whole() {
+    assert_whole(json!({"totalCount": 0, "nodes": null})).await;
+}
+
+#[tokio::test]
+async fn more_pages_is_cut_even_when_the_total_equals_what_arrived() {
+    let out = list_one(nested(100, Some(100), true)).await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("controls is cut"), "{err}");
+}

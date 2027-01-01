@@ -80,6 +80,11 @@ stave list issue | stave filter --where 'severity == "CRITICAL"' | stave emit --
 stave api --query ./my-query.graphql --vars '{"first": 5}'   # schema-checked escape hatch
 ```
 
+Exit status: `0` success, `1` operation failure, `2` usage error, `3` for
+`list` and `search` when the records were written but a list nested inside
+one of them (a framework's controls) is cut, or may be. stderr names each
+such list and, when the response allows it, how many items are missing.
+
 ## Trademarks
 
 Wiz is a trademark of Wiz, Inc. The name is used here only nominatively
