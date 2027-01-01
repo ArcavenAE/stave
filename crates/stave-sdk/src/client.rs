@@ -472,19 +472,19 @@ impl Client {
         let body: Value = serde_json::from_str(&body_text)
             .map_err(|e| StaveError::Network(format!("non-JSON GraphQL response: {e}")))?;
 
-        if let Some(errors) = body.get("errors").and_then(Value::as_array) {
-            if !errors.is_empty() {
-                let messages = errors
-                    .iter()
-                    .map(|e| {
-                        e.get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown error")
-                            .to_string()
-                    })
-                    .collect();
-                return Err(StaveError::GraphQl { messages });
-            }
+        if let Some(errors) = body.get("errors").and_then(Value::as_array)
+            && !errors.is_empty()
+        {
+            let messages = errors
+                .iter()
+                .map(|e| {
+                    e.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error")
+                        .to_string()
+                })
+                .collect();
+            return Err(StaveError::GraphQl { messages });
         }
 
         let data = body.get("data").cloned().unwrap_or(Value::Null);

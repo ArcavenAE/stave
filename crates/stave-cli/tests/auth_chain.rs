@@ -255,15 +255,15 @@ fn api_url_derivation_is_skipped_for_a_token_without_the_claim() {
 fn logout_with_the_keyring_disabled_reports_nothing_and_never_prompts() {
     // The sandbox sets STAVE_KEYRING=off, so logout must not open the
     // real keychain (which could raise a blocking macOS access prompt);
-    // it reports that there was nothing to remove and exits zero.
+    // it says it removed nothing because of the switch and exits zero.
     let sandbox = Sandbox::new();
     let mut cmd = sandbox.cmd();
     cmd.args(["auth", "logout"]);
     let out = run(&mut cmd);
     assert!(out.status.success(), "logout: {}", stderr_of(&out));
     assert!(
-        stderr_of(&out).contains("no keyring entry to remove"),
-        "want the no-entry report, got {}",
+        stderr_of(&out).contains("nothing removed (keyring not read: STAVE_KEYRING=off)"),
+        "want the switch named, got {}",
         stderr_of(&out)
     );
 }

@@ -1252,9 +1252,16 @@ fn auth_status() -> anyhow::Result<()> {
             r.value.len()
         ),
         None => format!(
-            "unset. Run `stave auth login` or set {}",
+            "unset. If you signed in before, sign in again with `stave auth login`; or set {}",
             auth::CLIENT_SECRET_ENV
         ),
+    };
+
+    // A secret from the environment wins over the keyring anyway, so the
+    // switch changed nothing there.
+    let secret_line = match &client_secret {
+        Some(r) if r.source == auth::SecretSource::Env => secret_line,
+        _ => format!("{secret_line}{}", auth::keyring_off_note()),
     };
 
     let fields = vec![
@@ -1289,7 +1296,10 @@ fn auth_logout() -> anyhow::Result<()> {
     if secret_removed {
         eprintln!("stave auth: {whose} removed from the keyring");
     } else {
-        eprintln!("stave auth: no keyring entry to remove");
+        match auth::keyring_off_note() {
+            "" => eprintln!("stave auth: no keyring entry to remove"),
+            note => eprintln!("stave auth: nothing removed{note}"),
+        }
     }
     let cache_removed = token::clear_cache().map_err(|e| anyhow!("{e}"))?;
     if cache_removed {
@@ -1502,7 +1512,7 @@ fn registry_credential(reveal: bool) -> anyhow::Result<()> {
         .ok_or_else(|| {
             anyhow!(
                 "no registry password resolved through any layer of the chain. Set {}=<value>, \
-                 or run `stave registry login --stdin`.",
+                 or run `stave registry login --stdin` (sign in again if you did so before).",
                 auth::REGISTRY_PASSWORD_ENV
             )
         })?;
@@ -1544,7 +1554,10 @@ fn registry_logout() -> anyhow::Result<()> {
     if removed {
         eprintln!("stave registry: password removed from the keyring");
     } else {
-        eprintln!("stave registry: no keyring entry to remove");
+        match auth::keyring_off_note() {
+            "" => eprintln!("stave registry: no keyring entry to remove"),
+            note => eprintln!("stave registry: nothing removed{note}"),
+        }
     }
     Ok(())
 }
@@ -1686,10 +1699,10 @@ fn ops_list(filter: Option<&str>) -> anyhow::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for (idx, op) in ops::all().iter().enumerate() {
-        if let Some(n) = &needle {
-            if !op.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !op.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let record = Record::wrap(
             "operation",
@@ -1731,10 +1744,10 @@ fn ops_permissions(filter: Option<&str>) -> anyhow::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for (idx, op) in ops::all().iter().enumerate() {
-        if let Some(n) = &needle {
-            if !op.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !op.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let effects = op.effects.map(|e| {
             json!({
@@ -2363,15 +2376,16 @@ async fn stream_kind(
             }
             None => {
                 // A missing list was reported above.
-                if has_nodes && emitted < limit {
-                    if let Some(fault) = page_fault(&data, op.root_field) {
-                        eprintln!(
-                            "stave: {}: {fault}; stopping after {emitted} record(s). The read is \
+                if has_nodes
+                    && emitted < limit
+                    && let Some(fault) = page_fault(&data, op.root_field)
+                {
+                    eprintln!(
+                        "stave: {}: {fault}; stopping after {emitted} record(s). The read is \
                              incomplete.",
-                            op.root_field
-                        );
-                        stopped_early = true;
-                    }
+                        op.root_field
+                    );
+                    stopped_early = true;
                 }
                 break;
             }
@@ -2982,7 +2996,7 @@ fn mcp_status() -> anyhow::Result<()> {
                 id.source.as_str(),
                 secret.source.as_str()
             ),
-            _ => "unavailable. Run `stave auth login`; MCP rides the same OAuth credentials \
+            _ => "unavailable. Sign in again with `stave auth login`; MCP rides the same OAuth credentials \
                   as the GraphQL API."
                 .to_string(),
         }
@@ -3026,10 +3040,10 @@ fn mcp_tools(filter: Option<&str>) -> anyhow::Result<()> {
     let mut out = stdout.lock();
     let mut emitted = 0usize;
     for (idx, tool) in tools.iter().enumerate() {
-        if let Some(n) = &needle {
-            if !tool.name.to_lowercase().contains(n) {
-                continue;
-            }
+        if let Some(n) = &needle
+            && !tool.name.to_lowercase().contains(n)
+        {
+            continue;
         }
         let record = Record::wrap(
             "mcp_tool",
