@@ -42,8 +42,20 @@ impl Sequence {
 }
 
 impl Respond for Sequence {
-    fn respond(&self, _: &Request) -> ResponseTemplate {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
         let n = self.served.fetch_add(1, Ordering::SeqCst);
+        // A later request must ask for what follows the page before it.
+        if let Some(previous) = n
+            .checked_sub(1)
+            .and_then(|i| self.pages.get(i).or(self.pages.last()))
+        {
+            if let Some(cursor) = offered_cursor(previous) {
+                let sent: Value = serde_json::from_slice(&request.body).expect("json body");
+                if sent["variables"]["after"] != cursor {
+                    return ResponseTemplate::new(500).set_body_string("wrong after cursor");
+                }
+            }
+        }
         let body = self
             .pages
             .get(n)
@@ -51,6 +63,14 @@ impl Respond for Sequence {
             .expect("Sequence needs at least one page");
         ResponseTemplate::new(200).set_body_json(body)
     }
+}
+
+/// The cursor a page says to continue from, if it has another page.
+fn offered_cursor(page: &Value) -> Option<&str> {
+    page["data"].as_object()?.values().find_map(|connection| {
+        let info = &connection["pageInfo"];
+        (info["hasNextPage"] == true).then(|| info["endCursor"].as_str())?
+    })
 }
 
 async fn serve(server: &MockServer, pages: Vec<Value>) {
@@ -1057,4 +1077,46 @@ fn help_says_what_an_empty_framework_answer_can_mean() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(help.contains("not confirmed"), "{help}");
+}
+
+async fn controls_note(controls: Value) -> String {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", controls)],
+        None,
+    )])
+    .await;
+    stderr_of(&out)
+}
+
+#[tokio::test]
+async fn no_command_is_offered_without_a_total_above_what_arrived() {
+    for controls in [
+        nested(100, None, true),
+        nested(100, Some(100), true),
+        nested(100, Some(90), true),
+    ] {
+        let err = controls_note(controls).await;
+        assert!(err.contains("controls is cut"), "still reported cut: {err}");
+        assert!(!err.contains("--framework"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn the_offered_command_says_what_it_cannot_promise() {
+    let err = controls_note(nested(100, Some(139), true)).await;
+    for said in ["not confirmed", "--profile", "--api-url"] {
+        assert!(err.contains(said), "{said}: {err}");
+    }
+}
+
+#[test]
+fn search_help_says_only_that_search_filters_on_the_client() {
+    let out = run(Sandbox::new().cmd().args(["search", "--help"]));
+    let help = stdout_of(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(help.contains("filters on the client side"), "{help}");
+    assert!(!help.contains("do not yet"), "{help}");
 }
