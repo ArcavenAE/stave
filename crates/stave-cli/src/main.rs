@@ -1257,6 +1257,13 @@ fn auth_status() -> anyhow::Result<()> {
         ),
     };
 
+    // A secret from the environment wins over the keyring anyway, so the
+    // switch changed nothing there.
+    let secret_line = match &client_secret {
+        Some(r) if r.source == auth::SecretSource::Env => secret_line,
+        _ => format!("{secret_line}{}", auth::keyring_off_note()),
+    };
+
     let fields = vec![
         ("client_id", client_id_line),
         ("client_secret", secret_line),
@@ -1289,7 +1296,10 @@ fn auth_logout() -> anyhow::Result<()> {
     if secret_removed {
         eprintln!("stave auth: {whose} removed from the keyring");
     } else {
-        eprintln!("stave auth: no keyring entry to remove");
+        match auth::keyring_off_note() {
+            "" => eprintln!("stave auth: no keyring entry to remove"),
+            note => eprintln!("stave auth: nothing removed{note}"),
+        }
     }
     let cache_removed = token::clear_cache().map_err(|e| anyhow!("{e}"))?;
     if cache_removed {
@@ -1544,7 +1554,10 @@ fn registry_logout() -> anyhow::Result<()> {
     if removed {
         eprintln!("stave registry: password removed from the keyring");
     } else {
-        eprintln!("stave registry: no keyring entry to remove");
+        match auth::keyring_off_note() {
+            "" => eprintln!("stave registry: no keyring entry to remove"),
+            note => eprintln!("stave registry: nothing removed{note}"),
+        }
     }
     Ok(())
 }

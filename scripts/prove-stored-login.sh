@@ -83,6 +83,16 @@ rc=0
 out="$(limited "$new" auth status 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"$stored"* ]]; then
   echo "SHOWN: this build reads the login the earlier build stored."
+  if [[ "$(uname)" != Darwin ]]; then
+    # An API command reads the keyring from inside the async runtime. With the
+    # port closed it must get as far as the connection.
+    rc=0
+    out="$(STAVE_TOKEN_URL=http://127.0.0.1:9/token STAVE_BASE_URL=http://127.0.0.1:9/graphql \
+      limited "$new" list issue --limit 1 2>&1)" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -le 128 && "$out" == *"token endpoint:"* && "$out" != *"sign in again"* ]] ||
+      fail "the read inside the async runtime did not reach the connection (status $rc): $out"
+    echo "SHOWN: an API command reads the stored secret and fails only on the closed port."
+  fi
   limited "$new" auth logout
   rc=0
   out="$(limited "$new" auth status 2>&1)" || rc=$?

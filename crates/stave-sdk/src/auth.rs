@@ -219,8 +219,9 @@ pub fn credentials_chain_error() -> StaveError {
          - `stave auth login`  (prompts; secret goes to the platform keyring)\n  \
          - {CLIENT_ID_ENV}=<id> + {CLIENT_SECRET_ENV}=<secret>  (per-shell)\n  \
          - `stave config set client_id <id>`  (persisted in {})\n\
-         Create a service account in the Wiz portal under Settings → Access Management.",
-        config_path_display()
+         Create a service account in the Wiz portal under Settings → Access Management.{}",
+        config_path_display(),
+        keyring_off_note()
     ))
 }
 
@@ -541,6 +542,15 @@ fn resolve_param(
 /// keychain — a macOS access-control prompt hangs a headless run) and
 /// for environments without a keyring daemon.
 pub const KEYRING_ENV: &str = "STAVE_KEYRING";
+
+/// Said wherever the switch changes what the user sees; empty when it is not set.
+pub fn keyring_off_note() -> &'static str {
+    if keyring_disabled() {
+        " (keyring not read: STAVE_KEYRING=off)"
+    } else {
+        ""
+    }
+}
 
 fn keyring_disabled() -> bool {
     std::env::var(KEYRING_ENV).is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
@@ -922,6 +932,15 @@ mod tests {
             .set_password("made-up-password")
             .expect("write");
         assert_eq!(read_registry_keyring().as_deref(), Some("made-up-password"));
+
+        keyring_core::Entry::new("stave", "client-secret:default")
+            .expect("item")
+            .set_password("made-up-profile-secret")
+            .expect("write");
+        assert_eq!(
+            read_keyring_entry(&keyring_client_secret_user("default")).as_deref(),
+            Some("made-up-profile-secret")
+        );
 
         let locked = item
             .as_any()
