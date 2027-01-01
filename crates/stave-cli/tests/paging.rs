@@ -45,15 +45,13 @@ impl Respond for Sequence {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let n = self.served.fetch_add(1, Ordering::SeqCst);
         // A later request must ask for what follows the page before it.
-        if let Some(previous) = n
+        let previous = n
             .checked_sub(1)
-            .and_then(|i| self.pages.get(i).or(self.pages.last()))
-        {
-            if let Some(cursor) = offered_cursor(previous) {
-                let sent: Value = serde_json::from_slice(&request.body).expect("json body");
-                if sent["variables"]["after"] != cursor {
-                    return ResponseTemplate::new(500).set_body_string("wrong after cursor");
-                }
+            .and_then(|i| self.pages.get(i).or(self.pages.last()));
+        if let Some(cursor) = previous.and_then(offered_cursor) {
+            let sent: Value = serde_json::from_slice(&request.body).expect("json body");
+            if sent["variables"]["after"] != cursor {
+                return ResponseTemplate::new(500).set_body_string("wrong after cursor");
             }
         }
         let body = self
