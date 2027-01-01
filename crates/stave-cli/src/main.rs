@@ -1252,7 +1252,7 @@ fn auth_status() -> anyhow::Result<()> {
             r.value.len()
         ),
         None => format!(
-            "unset. Run `stave auth login` or set {}",
+            "unset. If you signed in before, sign in again with `stave auth login`; or set {}",
             auth::CLIENT_SECRET_ENV
         ),
     };
@@ -1502,7 +1502,7 @@ fn registry_credential(reveal: bool) -> anyhow::Result<()> {
         .ok_or_else(|| {
             anyhow!(
                 "no registry password resolved through any layer of the chain. Set {}=<value>, \
-                 or run `stave registry login --stdin`.",
+                 or run `stave registry login --stdin` (sign in again if you did so before).",
                 auth::REGISTRY_PASSWORD_ENV
             )
         })?;
@@ -2983,7 +2983,7 @@ fn mcp_status() -> anyhow::Result<()> {
                 id.source.as_str(),
                 secret.source.as_str()
             ),
-            _ => "unavailable. Run `stave auth login`; MCP rides the same OAuth credentials \
+            _ => "unavailable. Sign in again with `stave auth login`; MCP rides the same OAuth credentials \
                   as the GraphQL API."
                 .to_string(),
         }

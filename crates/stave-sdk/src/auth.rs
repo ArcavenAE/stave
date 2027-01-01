@@ -214,6 +214,7 @@ pub fn resolve_client_secret() -> Result<Option<ResolvedSecret>> {
 pub fn credentials_chain_error() -> StaveError {
     StaveError::Auth(format!(
         "no Wiz service-account credentials resolved through any layer of the chain. \
+         If you signed in before, sign in again with `stave auth login`.\n\
          Provide both a client ID and a client secret:\n  \
          - `stave auth login`  (prompts; secret goes to the platform keyring)\n  \
          - {CLIENT_ID_ENV}=<id> + {CLIENT_SECRET_ENV}=<secret>  (per-shell)\n  \
