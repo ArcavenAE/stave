@@ -903,6 +903,38 @@ pub fn write_config(mutate: impl FnOnce(&mut Config)) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    // One test, because the default store is shared by the whole process. The
+    // store is a stand-in in memory: no real keyring is opened.
+    #[test]
+    fn a_stored_secret_reads_and_a_missing_or_locked_one_reads_as_absent() {
+        keyring_core::set_default_store(keyring_core::mock::Store::new().expect("stand-in"));
+
+        // Service and accounts are what earlier releases wrote.
+        let item = keyring_core::Entry::new("stave", "client-secret").expect("item");
+        item.set_password("made-up-secret").expect("write");
+        assert_eq!(
+            read_client_secret_keyring().as_deref(),
+            Some("made-up-secret")
+        );
+        keyring_core::Entry::new("stave", "registry-password")
+            .expect("item")
+            .set_password("made-up-password")
+            .expect("write");
+        assert_eq!(read_registry_keyring().as_deref(), Some("made-up-password"));
+
+        let locked = item
+            .as_any()
+            .downcast_ref::<keyring_core::mock::Cred>()
+            .expect("stand-in item");
+        locked.set_error(keyring_core::Error::NoStorageAccess("locked".into()));
+        assert_eq!(read_client_secret_keyring(), None);
+        item.delete_credential().expect("delete");
+        assert_eq!(read_client_secret_keyring(), None);
+
+        let message = credentials_chain_error().to_string();
+        assert!(message.contains("sign in again"), "{message}");
+    }
+
     #[test]
     fn secret_source_as_str_is_stable() {
         assert_eq!(SecretSource::Env.as_str(), "env");
