@@ -321,3 +321,123 @@ async fn an_unfiltered_list_still_asks_for_only_what_the_limit_needs() {
         "the second request asks only for the shortfall"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Defect C: a cut nested list is not a complete answer
+// ---------------------------------------------------------------------------
+
+/// A nested connection holding `received` of `total` items.
+fn nested(received: usize, total: Option<usize>, more: bool) -> Value {
+    let nodes: Vec<Value> = (0..received)
+        .map(|i| json!({"id": format!("item_{i:03}")}))
+        .collect();
+    let mut connection = json!({
+        "nodes": nodes,
+        "pageInfo": {"hasNextPage": more, "endCursor": "inner_cursor"},
+    });
+    if let Some(total) = total {
+        connection["totalCount"] = json!(total);
+    }
+    connection
+}
+
+fn framework(id: &str, controls: Value) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "controls": controls,
+        "cloudConfigurationRules": nested(2, Some(2), false),
+    })
+}
+
+async fn list_frameworks(pages: Vec<Value>) -> std::process::Output {
+    let server = MockServer::start().await;
+    serve(&server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .args(["list", "security_framework", "--limit", "50"])
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+#[tokio::test]
+async fn a_cut_nested_list_fails_and_counts_what_is_missing() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(139), true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list has its own exit status, not 0 and not a failed call's 1: {err}"
+    );
+    assert!(
+        err.contains("framework_01") && err.contains("controls"),
+        "stderr names the record and the list: {err}"
+    );
+    assert!(
+        err.contains("39 missing"),
+        "stderr counts what is missing: {err}"
+    );
+    assert!(
+        !err.contains("cloudConfigurationRules"),
+        "a whole list is not reported: {err}"
+    );
+    assert_eq!(ids(&stdout_of(&out)), ["framework_01"]);
+}
+
+#[tokio::test]
+async fn every_cut_record_is_named_and_the_walk_still_finishes() {
+    let out = list_frameworks(vec![
+        connection_page(
+            "securityFrameworks",
+            vec![framework("framework_01", nested(100, Some(101), true))],
+            Some("cursor_1"),
+        ),
+        connection_page(
+            "securityFrameworks",
+            vec![framework("framework_02", nested(100, Some(150), true))],
+            None,
+        ),
+    ])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list exits 3: {err}"
+    );
+    assert!(
+        err.contains("framework_01") && err.contains("1 missing"),
+        "{err}"
+    );
+    assert!(
+        err.contains("framework_02") && err.contains("50 missing"),
+        "{err}"
+    );
+    assert_eq!(ids(&stdout_of(&out)), ["framework_01", "framework_02"]);
+}
+
+#[tokio::test]
+async fn a_cut_nested_list_with_no_total_still_fails() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, None, true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a cut nested list exits 3: {err}"
+    );
+    assert!(err.contains("missing count unknown"), "{err}");
+}
