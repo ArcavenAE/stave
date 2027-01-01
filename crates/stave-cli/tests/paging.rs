@@ -441,3 +441,17 @@ async fn a_cut_nested_list_with_no_total_still_fails() {
     );
     assert!(err.contains("missing count unknown"), "{err}");
 }
+
+#[tokio::test]
+async fn whole_nested_lists_still_exit_zero() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(100), false))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(!err.contains("is cut"), "{err}");
+}

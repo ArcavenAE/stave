@@ -10,7 +10,8 @@
 //!
 //! stdout carries the contract (JSONL records, GraphQL documents, JSON
 //! payloads). Prose, prompts, and diagnostics go to stderr. Exit codes:
-//! 0 success, 1 operation failure, 2 argv/usage error.
+//! 0 success, 1 operation failure, 2 argv/usage error, 3 records written
+//! but a list nested inside one of them is cut.
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +40,29 @@ const MAX_PAGE_SIZE: usize = 500;
 /// that emits them without end, each with a fresh cursor, would
 /// otherwise page forever against a live tenant.
 const MAX_EMPTY_PAGES: usize = 10;
+
+/// Exit status when every record was written but at least one carries a
+/// nested list with more pages than stave fetched. Distinct from 1, so a
+/// caller can tell a partial answer from a failed call.
+const EXIT_NESTED_CUT: u8 = 3;
+
+/// The error `stream_kind` returns for that case; `main` maps it to
+/// `EXIT_NESTED_CUT`.
+#[derive(Debug)]
+struct NestedCut(usize);
+
+impl std::fmt::Display for NestedCut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} nested list(s) cut. The records were written, but they are not the whole \
+             answer: stave does not follow a nested list's cursor.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NestedCut {}
 
 /// Recipe names the SDK's enrichment library accepts. Mirrored here for
 /// error messages only: `enrich::Recipe::parse` stays the authority, and
@@ -488,6 +512,9 @@ struct ApiArgs {
                   stave pages the underlying GraphQL connection until --limit records are \
                   emitted or the connection runs out, sharing one audit trace across the \
                   pages of a single call.\n\n\
+                  A list nested inside a record (a framework's controls) is not paged. If \
+                  one has more than stave received, the records are still written, stderr \
+                  names each cut list, and the exit status is 3.\n\n\
                   Examples:\n  \
                   stave list issue --limit 20\n  \
                   stave list vulnerability_finding --limit 200 | stave emit --format md\n  \
@@ -525,6 +552,8 @@ struct ListArgs {
                   This is a v0.1 client-side fallback: the curated list operations do not yet \
                   carry server-side filter variables (charter F2). Kinds with no declared \
                   search field error and point at `stave list | stave filter` instead.\n\n\
+                  As with `list`, a matching record whose nested list is cut is written, named \
+                  on stderr, and exits 3.\n\n\
                   Examples:\n  \
                   stave search project platform\n  \
                   stave search issue exposure --limit 5"
@@ -872,7 +901,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("stave: {e:#}");
-            ExitCode::FAILURE
+            if e.is::<NestedCut>() {
+                ExitCode::from(EXIT_NESTED_CUT)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -2188,6 +2221,7 @@ async fn stream_kind(
     let mut after: Option<String> = None;
 
     let mut empty_pages = 0usize;
+    let mut cut = 0usize;
 
     while emitted < limit {
         // Page size is a fetch concern; `--limit` is an output concern.
@@ -2231,6 +2265,13 @@ async fn stream_kind(
         let page_len = items.len();
 
         for item in items {
+            // Read before `wrap` takes the item; reported only if written.
+            let cuts = cut_lists(&item);
+            let id = item
+                .get(spec.id_field)
+                .and_then(Value::as_str)
+                .unwrap_or("(no id)")
+                .to_string();
             let record = Record::wrap(spec.name, SourceRef::now(spec.list_operation, index), item);
             index += 1;
             if !keep(&record)? {
@@ -2238,6 +2279,10 @@ async fn stream_kind(
             }
             write_record(&mut out, &record).map_err(|e| anyhow!("{e}"))?;
             emitted += 1;
+            for line in cuts {
+                eprintln!("stave: record {id}: nested list {line}");
+                cut += 1;
+            }
             if emitted >= limit {
                 break;
             }
@@ -2287,7 +2332,37 @@ async fn stream_kind(
             None => break,
         }
     }
+    if cut > 0 {
+        return Err(NestedCut(cut).into());
+    }
     Ok(())
+}
+
+/// One description per field of `item` that is a connection with pages
+/// left unfetched.
+fn cut_lists(item: &Value) -> Vec<String> {
+    let Some(fields) = item.as_object() else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .filter_map(|(name, value)| {
+            let received = value.get("nodes")?.as_array()?.len();
+            let more = value.get("pageInfo")?.get("hasNextPage")?.as_bool()?;
+            if !more {
+                return None;
+            }
+            let missing = value
+                .get("totalCount")
+                .and_then(Value::as_u64)
+                .and_then(|total| total.checked_sub(received as u64))
+                .filter(|n| *n > 0);
+            Some(match missing {
+                Some(n) => format!("{name} is cut: {received} received, {n} missing"),
+                None => format!("{name} is cut: {received} received, missing count unknown"),
+            })
+        })
+        .collect()
 }
 
 /// The connection's `endCursor`, but only while it has another page.
