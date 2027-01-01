@@ -557,7 +557,9 @@ struct ListArgs {
     since: Option<String>,
 
     /// Only the controls of one security framework, by the `id` of its
-    /// `security_framework` record. Applies to `list control`.
+    /// `security_framework` record. Applies to `list control`. An empty
+    /// answer may mean the framework has no controls, or that the id did not
+    /// match: whether the API accepts an id here is not confirmed.
     #[arg(long, value_name = "ID")]
     framework: Option<String>,
 
@@ -2424,6 +2426,14 @@ async fn stream_kind(
             }
         }
     }
+    // `--framework` with nothing back looks like an empty framework, and
+    // whether the filter takes an id has not been shown against the API.
+    if server_filter.is_some() && index == 0 && limit > 0 && !stopped_early {
+        eprintln!(
+            "stave: no control matched this framework id; check the id, and whether the API \
+             accepts an id here is not confirmed."
+        );
+    }
     // Pages fetched up to the caller's own limit are the whole answer.
     let stopped_early = stopped_early && emitted < limit;
     if stopped_early || cut > 0 {
@@ -2442,10 +2452,13 @@ fn full_list_command(spec: &KindSpec, id: &str, controls: Option<&Value>) -> Opt
     if cut_lists(&wrapper).is_empty() {
         return None;
     }
-    // An id that a shell would not read as one word is not offered.
-    let plain = id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+    // An id is offered only when it works as the option's value: one shell
+    // word, not empty, and not readable as another option.
+    let plain = !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
     if !plain {
         return None;
     }
