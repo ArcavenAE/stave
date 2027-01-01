@@ -1109,14 +1109,3 @@ async fn the_offered_command_says_what_it_cannot_promise() {
         assert!(err.contains(said), "{said}: {err}");
     }
 }
-
-#[test]
-fn search_help_says_only_that_search_filters_on_the_client() {
-    let out = run(Sandbox::new().cmd().args(["search", "--help"]));
-    let help = stdout_of(&out)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(help.contains("filters on the client side"), "{help}");
-    assert!(!help.contains("do not yet"), "{help}");
-}

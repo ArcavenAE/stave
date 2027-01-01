@@ -576,8 +576,7 @@ struct ListArgs {
 #[command(
     long_about = "List a kind, then keep the records whose search field contains the query \
                   (case-insensitive substring).\n\n\
-                  This is a v0.1 client-side fallback: the curated list operations do not yet \
-                  carry server-side filter variables (charter F2). Kinds with no declared \
+                  Every search filters on the client side (charter F2). Kinds with no declared \
                   search field error and point at `stave list | stave filter` instead.\n\n\
                   As with `list`, a matching record whose nested list is cut or may be is \
                   written, named on stderr, and exits 3. A list that stops before its end \
@@ -2359,7 +2358,11 @@ async fn stream_kind(
                 cut += 1;
             }
             if let Some(command) = full_list_command(spec, &id, record.get("controls")) {
-                eprintln!("stave: record {id}: list all its controls with: {command}");
+                eprintln!(
+                    "stave: record {id}: to list its controls, repeat any --profile or \
+                     --api-url you gave (that the filter accepts an id is not confirmed): \
+                     {command}"
+                );
             }
             if emitted >= limit {
                 break;
@@ -2462,13 +2465,12 @@ fn full_list_command(spec: &KindSpec, id: &str, controls: Option<&Value>) -> Opt
     if !plain {
         return None;
     }
-    let limit = controls?
-        .get("totalCount")
-        .and_then(Value::as_u64)
-        .map_or_else(|| "N".to_string(), |total| total.to_string());
-    Some(format!(
-        "stave list control --framework {id} --limit {limit}"
-    ))
+    // The total is the limit to ask for, so it has to be one that is known
+    // and that covers more than what arrived.
+    let controls = controls?;
+    let received = controls.get("nodes").and_then(Value::as_array)?.len() as u64;
+    let total = controls.get("totalCount").and_then(Value::as_u64)?;
+    (total > received).then(|| format!("stave list control --framework {id} --limit {total}"))
 }
 
 /// One description per list on `item` that is not known to be whole.

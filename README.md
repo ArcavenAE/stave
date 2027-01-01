@@ -75,7 +75,7 @@ stave config set api_url https://api.<region>.app.wiz.io/graphql
 ```sh
 stave list issue --limit 20                      # JSONL stream, _kind-tagged
 stave list vulnerability_finding --limit 50
-stave list control --framework <id> --limit 200   # one framework's controls, every page
+stave list control --framework <id> --limit 200   # one framework's controls, up to the limit; id not confirmed to work
 stave get project <id>
 stave list issue | stave filter --where 'severity == "CRITICAL"' | stave emit --format md
 stave api --query ./my-query.graphql --vars '{"first": 5}'   # schema-checked escape hatch
