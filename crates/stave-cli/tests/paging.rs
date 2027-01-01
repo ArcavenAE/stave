@@ -1109,3 +1109,21 @@ async fn the_offered_command_says_what_it_cannot_promise() {
         assert!(err.contains(said), "{said}: {err}");
     }
 }
+
+#[tokio::test]
+async fn an_empty_framework_id_is_refused_before_any_request() {
+    for id in ["", "  "] {
+        let server = MockServer::start().await;
+        let out = list_with(
+            &server,
+            &["control", "--framework", id],
+            vec![connection_page("controls", vec![], None)],
+        )
+        .await;
+
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{id:?}: {err}");
+        assert!(err.contains("--framework needs an id"), "{id:?}: {err}");
+        assert!(variables_sent(&server).await.is_empty(), "{id:?}");
+    }
+}
