@@ -880,3 +880,112 @@ async fn the_callers_limit_reached_on_a_faulty_page_exits_zero() {
         assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
     }
 }
+
+fn control(id: &str) -> Value {
+    json!({"id": id, "name": format!("control {id}")})
+}
+
+/// `stave list` with `args` against a mock that serves `pages`.
+async fn list_with(server: &MockServer, args: &[&str], pages: Vec<Value>) -> std::process::Output {
+    serve(server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .arg("list")
+        .args(args)
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+async fn variables_sent(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .expect("requests are recorded")
+        .iter()
+        .map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("json body");
+            body["variables"].clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_frameworks_controls_are_listed_through_every_page() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control", "--framework", "framework_01", "--limit", "10"],
+        vec![
+            connection_page("controls", vec![control("control_01")], Some("cursor_1")),
+            connection_page("controls", vec![control("control_02")], None),
+        ],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["control_01", "control_02"]);
+    let sent = variables_sent(&server).await;
+    assert_eq!(sent.len(), 2);
+    for variables in sent {
+        assert_eq!(
+            variables["filterBy"],
+            json!({"securityFramework": ["framework_01"]}),
+            "every page carries the filter"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_control_list_without_a_framework_sends_no_filter() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["control"],
+        vec![connection_page(
+            "controls",
+            vec![control("control_01")],
+            None,
+        )],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    let sent = variables_sent(&server).await;
+    assert!(sent[0].get("filterBy").is_none(), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn a_framework_on_another_kind_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    let out = list_with(
+        &server,
+        &["issue", "--framework", "framework_01"],
+        vec![connection_page("issuesV2", vec![], None)],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("--framework applies to `list control`"),
+        "stderr says where the option applies: {err}"
+    );
+    assert!(variables_sent(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_cut_controls_list_names_the_command_that_lists_them_all() {
+    let out = list_frameworks(vec![connection_page(
+        "securityFrameworks",
+        vec![framework("framework_01", nested(100, Some(139), true))],
+        None,
+    )])
+    .await;
+
+    let err = stderr_of(&out);
+    assert!(
+        err.contains("stave list control --framework framework_01 --limit 139"),
+        "{err}"
+    );
+}
