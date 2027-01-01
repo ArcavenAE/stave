@@ -164,7 +164,12 @@ async fn a_cursor_that_does_not_advance_stops_the_read() {
         .args(["list", "issue", "--limit", "50"])
         .env("STAVE_ACCESS_TOKEN", "example-access-token")
         .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())));
-    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a list stopped early is not a success: {}",
+        stderr_of(&out)
+    );
     assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
     let err = stderr_of(&out);
     assert!(err.contains("same cursor twice"), "{err}");
@@ -197,7 +202,12 @@ async fn endless_empty_pages_with_fresh_cursors_are_bounded() {
         .args(["list", "issue", "--limit", "50"])
         .env("STAVE_ACCESS_TOKEN", "example-access-token")
         .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())));
-    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a list stopped early is not a success: {}",
+        stderr_of(&out)
+    );
     assert_eq!(ids(&stdout_of(&out)), ["issue_01"]);
     assert!(
         stderr_of(&out).contains("consecutive empty pages"),
@@ -603,4 +613,141 @@ async fn more_pages_is_cut_even_when_the_total_equals_what_arrived() {
     let err = stderr_of(&out);
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("controls is cut"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// An outer list that stops before its end is a partial answer: exit 3
+// ---------------------------------------------------------------------------
+
+/// Runs `stave <args>` against a server that serves `pages` in order.
+async fn stave_against(pages: Vec<Value>, args: &[&str]) -> std::process::Output {
+    let server = MockServer::start().await;
+    serve(&server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .args(args)
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+fn issue_page(id: &str, cursor: Option<&str>) -> Value {
+    connection_page("issuesV2", vec![issue(id, "A")], cursor)
+}
+
+#[tokio::test]
+async fn a_repeated_cursor_on_a_later_page_fails_after_writing_what_was_read() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", Some("c2")),
+            issue_page("issue_03", Some("c3")),
+            issue_page("issue_04", Some("c3")),
+        ],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert_eq!(
+        ids(&stdout_of(&out)),
+        ["issue_01", "issue_02", "issue_03", "issue_04"]
+    );
+    assert!(err.contains("same cursor twice"), "{err}");
+    assert!(err.contains("stopped before its end"), "{err}");
+}
+
+#[tokio::test]
+async fn a_search_stopped_early_fails() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("stuck")),
+            issue_page("issue_02", Some("stuck")),
+        ],
+        &["search", "issue", "no-such-text", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("stopped before its end"), "{err}");
+}
+
+#[tokio::test]
+async fn a_stopped_list_with_a_cut_nested_list_names_both_reasons() {
+    let page = |id: &str| {
+        connection_page(
+            "securityFrameworks",
+            vec![framework(id, nested(100, Some(139), true))],
+            Some("stuck"),
+        )
+    };
+    let out = stave_against(
+        vec![page("framework_01"), page("framework_02")],
+        &["list", "security_framework", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    let last = err.trim_end().lines().last().unwrap_or("");
+    assert!(last.contains("stopped before its end"), "{err}");
+    assert!(last.contains("2 nested list(s)"), "{err}");
+}
+
+#[tokio::test]
+async fn a_complete_walk_still_exits_zero() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", None),
+        ],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
+}
+
+#[tokio::test]
+async fn an_empty_result_still_exits_zero() {
+    let out = stave_against(
+        vec![connection_page("issuesV2", vec![], None)],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+}
+
+#[tokio::test]
+async fn the_callers_limit_is_not_an_early_stop() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", None),
+        ],
+        &["list", "issue", "--limit", "1"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01"]);
+}
+
+#[tokio::test]
+async fn the_callers_limit_reached_as_a_cursor_repeats_still_exits_zero() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("stuck")),
+            issue_page("issue_02", Some("stuck")),
+        ],
+        &["list", "issue", "--limit", "2"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
 }
