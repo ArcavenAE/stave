@@ -157,3 +157,5 @@ jobs:
       # match; it uses synthetic values and needs no tenant.
       - name: Prove the scrubber still redacts
         run: scripts/scrub.sh --selftest
+      - name: Test the notarize answer check
+        run: scripts/test-notarize.sh
