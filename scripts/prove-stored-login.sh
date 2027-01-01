@@ -32,8 +32,10 @@ login() { printf '%s' "$secret" | limited "$1" auth login --client-id made-up-id
 stored="present (source: keyring, length: ${#secret} bytes)"
 attributes() { security find-generic-password -s stave -a client-secret | grep -E '^keychain:|"(svce|acct)"'; }
 
-out="$(limited "$new" auth status 2>&1)" || fail "status failed before anything was stored: $out"
-[[ "$out" != *"source: keyring"* ]] || fail "a login exists before anything was stored: $out"
+# `auth status` exits 1 when signed out.
+rc=0
+out="$(limited "$new" auth status 2>&1)" || rc=$?
+[[ "$rc" -eq 1 && "$out" != *"source: keyring"* ]] || fail "not signed out before anything was stored (status $rc): $out"
 login "$old"
 out="$(limited "$old" auth status 2>&1)" || fail "the earlier build cannot read what it wrote: $out"
 [[ "$out" == *"$stored"* ]] || fail "the earlier build did not use the keyring: $out"
@@ -43,8 +45,9 @@ out="$(limited "$new" auth status 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"$stored"* ]]; then
   echo "SHOWN: this build reads the login the earlier build stored."
   limited "$new" auth logout
-  out="$(limited "$new" auth status 2>&1)" || fail "status failed after logout: $out"
-  [[ "$out" == *"sign in again"* ]] || fail "a missing login does not say to sign in again: $out"
+  rc=0
+  out="$(limited "$new" auth status 2>&1)" || rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"sign in again"* ]] || fail "a missing login does not say to sign in again: $out"
   echo "SHOWN: with no stored login, it says to sign in again."
 elif [[ "$rc" -gt 128 && "$(uname)" == Darwin ]]; then
   # macOS ties an item to the program that wrote it, and another program may be
