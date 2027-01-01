@@ -7,15 +7,16 @@
 //! and the two properties that make profiles a safety feature rather
 //! than an ergonomic one.
 
+mod common;
+
 use assert_cmd::Command;
 use tempfile::TempDir;
 
 /// A binary invocation with a private config file and the platform
 /// keyring disabled, so a hermetic run never opens the real Keychain.
 fn stave(dir: &TempDir) -> Command {
-    let mut cmd = Command::cargo_bin("stave").expect("binary builds");
+    let mut cmd = assert_cmd::Command::from_std(common::stave());
     cmd.env("STAVE_CONFIG", dir.path().join("config.toml"))
-        .env("STAVE_KEYRING", "off")
         .env("STAVE_AUDIT", "off")
         .env_remove("STAVE_PROFILE")
         .env_remove("STAVE_CLIENT_ID")

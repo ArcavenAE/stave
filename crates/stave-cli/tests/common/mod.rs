@@ -61,6 +61,15 @@ const STAVE_ENV: &[&str] = &[
     "STAVE_TOKEN_URL",
 ];
 
+/// The only way a test starts the program: with the keyring switched off. A
+/// stored `stave` item plus a rebuilt test binary makes macOS raise an access
+/// prompt that hangs a headless run, and a test must not read that item anyway.
+pub fn stave() -> Command {
+    let mut c = Command::cargo_bin("stave").expect("stave binary built");
+    c.env("STAVE_KEYRING", "off");
+    c
+}
+
 /// An isolated home for one test's config, audit trail, and token cache.
 /// Removed when the value drops, so a passing run leaves nothing behind.
 pub struct Sandbox {
@@ -103,7 +112,7 @@ impl Sandbox {
     /// ambient `STAVE_*` variable. Tests add back only what they mean to
     /// exercise.
     pub fn cmd(&self) -> Command {
-        let mut c = Command::cargo_bin("stave").expect("stave binary built");
+        let mut c = stave();
         for key in STAVE_ENV {
             c.env_remove(key);
         }
