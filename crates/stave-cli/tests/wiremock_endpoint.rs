@@ -259,7 +259,7 @@ async fn list_stops_on_a_connection_that_never_advances_its_cursor() {
     //
     // The server repeats one cursor. stave follows it once, sees the
     // same value come back, and stops: two requests, no records, and a
-    // warning that the read is incomplete rather than a silent exit 0.
+    // warning that the read is incomplete, with exit status 3.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/graphql"))
@@ -278,7 +278,7 @@ async fn list_stops_on_a_connection_that_never_advances_its_cursor() {
         .args(["list", "issue", "--limit", "50"])
         .env("STAVE_ACCESS_TOKEN", "example-access-token")
         .env("STAVE_BASE_URL", graphql_url(&server)));
-    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(out.status.code(), Some(3), "{}", stderr_of(&out));
     assert!(stdout_of(&out).trim().is_empty(), "no records to emit");
     assert!(
         stderr_of(&out).contains("same cursor twice"),

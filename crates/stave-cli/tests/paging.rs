@@ -164,7 +164,12 @@ async fn a_cursor_that_does_not_advance_stops_the_read() {
         .args(["list", "issue", "--limit", "50"])
         .env("STAVE_ACCESS_TOKEN", "example-access-token")
         .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())));
-    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a list stopped early is not a success: {}",
+        stderr_of(&out)
+    );
     assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
     let err = stderr_of(&out);
     assert!(err.contains("same cursor twice"), "{err}");
@@ -197,7 +202,12 @@ async fn endless_empty_pages_with_fresh_cursors_are_bounded() {
         .args(["list", "issue", "--limit", "50"])
         .env("STAVE_ACCESS_TOKEN", "example-access-token")
         .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())));
-    assert!(out.status.success(), "{}", stderr_of(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "a list stopped early is not a success: {}",
+        stderr_of(&out)
+    );
     assert_eq!(ids(&stdout_of(&out)), ["issue_01"]);
     assert!(
         stderr_of(&out).contains("consecutive empty pages"),
@@ -603,4 +613,270 @@ async fn more_pages_is_cut_even_when_the_total_equals_what_arrived() {
     let err = stderr_of(&out);
     assert_eq!(out.status.code(), Some(3), "{err}");
     assert!(err.contains("controls is cut"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// An outer list that stops before its end is a partial answer: exit 3
+// ---------------------------------------------------------------------------
+
+/// Runs `stave <args>` against a server that serves `pages` in order.
+async fn stave_against(pages: Vec<Value>, args: &[&str]) -> std::process::Output {
+    let server = MockServer::start().await;
+    serve(&server, pages).await;
+    let sandbox = Sandbox::new();
+    run(sandbox
+        .cmd()
+        .args(args)
+        .env("STAVE_ACCESS_TOKEN", "example-access-token")
+        .env("STAVE_BASE_URL", format!("{}/graphql", server.uri())))
+}
+
+fn issue_page(id: &str, cursor: Option<&str>) -> Value {
+    connection_page("issuesV2", vec![issue(id, "A")], cursor)
+}
+
+#[tokio::test]
+async fn a_repeated_cursor_on_a_later_page_fails_after_writing_what_was_read() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", Some("c2")),
+            issue_page("issue_03", Some("c3")),
+            issue_page("issue_04", Some("c3")),
+        ],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert_eq!(
+        ids(&stdout_of(&out)),
+        ["issue_01", "issue_02", "issue_03", "issue_04"]
+    );
+    assert!(err.contains("same cursor twice"), "{err}");
+    assert!(err.contains("stopped before its end"), "{err}");
+}
+
+#[tokio::test]
+async fn a_search_stopped_early_fails() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("stuck")),
+            issue_page("issue_02", Some("stuck")),
+        ],
+        &["search", "issue", "no-such-text", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("stopped before its end"), "{err}");
+}
+
+#[tokio::test]
+async fn a_stopped_list_with_a_cut_nested_list_names_both_reasons() {
+    let page = |id: &str| {
+        connection_page(
+            "securityFrameworks",
+            vec![framework(id, nested(100, Some(139), true))],
+            Some("stuck"),
+        )
+    };
+    let out = stave_against(
+        vec![page("framework_01"), page("framework_02")],
+        &["list", "security_framework", "--limit", "50"],
+    )
+    .await;
+
+    let err = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    let last = err.trim_end().lines().last().unwrap_or("");
+    assert!(last.contains("stopped before its end"), "{err}");
+    assert!(last.contains("2 nested list(s)"), "{err}");
+}
+
+#[tokio::test]
+async fn a_complete_walk_still_exits_zero() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", None),
+        ],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
+}
+
+#[tokio::test]
+async fn an_empty_result_still_exits_zero() {
+    let out = stave_against(
+        vec![connection_page("issuesV2", vec![], None)],
+        &["list", "issue", "--limit", "50"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+}
+
+#[tokio::test]
+async fn the_callers_limit_is_not_an_early_stop() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("c1")),
+            issue_page("issue_02", None),
+        ],
+        &["list", "issue", "--limit", "1"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01"]);
+}
+
+#[tokio::test]
+async fn the_callers_limit_reached_as_a_cursor_repeats_still_exits_zero() {
+    let out = stave_against(
+        vec![
+            issue_page("issue_01", Some("stuck")),
+            issue_page("issue_02", Some("stuck")),
+        ],
+        &["list", "issue", "--limit", "2"],
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_of(&out));
+    assert_eq!(ids(&stdout_of(&out)), ["issue_01", "issue_02"]);
+}
+
+// ---------------------------------------------------------------------------
+// Silent ends: the response does not show that the list is finished
+// ---------------------------------------------------------------------------
+
+/// A response whose `issuesV2` field is exactly `connection`.
+fn raw_page(connection: Value) -> Value {
+    json!({"data": {"issuesV2": connection}})
+}
+
+fn one_issue(page_info: Value) -> Value {
+    raw_page(json!({"nodes": [issue("issue_01", "A")], "pageInfo": page_info}))
+}
+
+async fn list_issues(pages: Vec<Value>, limit: &str) -> std::process::Output {
+    stave_against(pages, &["list", "issue", "--limit", limit]).await
+}
+
+fn assert_stopped(out: &std::process::Output, why: &str, case: &Value) {
+    let err = stderr_of(out);
+    assert_eq!(out.status.code(), Some(3), "{case}: {err}");
+    assert!(err.contains(why), "{case}: {err}");
+    assert!(err.contains("stopped before its end"), "{case}: {err}");
+}
+
+#[tokio::test]
+async fn more_pages_with_no_usable_cursor_fails() {
+    for page_info in [
+        json!({"hasNextPage": true}),
+        json!({"hasNextPage": true, "endCursor": null}),
+        json!({"hasNextPage": true, "endCursor": 7}),
+        json!({"hasNextPage": true, "endCursor": ""}),
+    ] {
+        // A clean last page follows, so following a bad cursor would
+        // look like success.
+        let out = list_issues(
+            vec![one_issue(page_info.clone()), issue_page("issue_02", None)],
+            "50",
+        )
+        .await;
+
+        assert_stopped(&out, "no cursor", &page_info);
+        assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_page_data_on_the_list_fails() {
+    for connection in [
+        json!({"nodes": [issue("issue_01", "A")]}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": null}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": {"endCursor": "c1"}}),
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": {"hasNextPage": "false"}}),
+        json!({"nodes": []}),
+    ] {
+        let out = list_issues(vec![raw_page(connection.clone())], "50").await;
+
+        assert_stopped(&out, "whether there is another page", &connection);
+    }
+}
+
+#[tokio::test]
+async fn a_response_with_no_list_of_records_fails() {
+    let done = json!({"hasNextPage": false, "endCursor": null});
+    for body in [
+        json!({"data": {}}),
+        json!({"data": null}),
+        json!({}),
+        raw_page(Value::Null),
+        raw_page(json!({"pageInfo": done})),
+        raw_page(json!({"nodes": null, "pageInfo": done})),
+        raw_page(json!({"nodes": {}, "pageInfo": done})),
+    ] {
+        let out = list_issues(vec![body.clone()], "50").await;
+
+        assert_stopped(&out, "no list of records", &body);
+    }
+}
+
+#[tokio::test]
+async fn graphql_errors_stay_an_operation_failure() {
+    let out = list_issues(
+        vec![json!({"data": {"issuesV2": null}, "errors": [{"message": "denied"}]})],
+        "50",
+    )
+    .await;
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_of(&out));
+}
+
+#[tokio::test]
+async fn a_last_page_with_a_null_cursor_exits_zero() {
+    let done = json!({"hasNextPage": false, "endCursor": null});
+    for connection in [
+        json!({"nodes": [issue("issue_01", "A")], "pageInfo": done}),
+        json!({"nodes": [], "pageInfo": done}),
+    ] {
+        let out = list_issues(vec![raw_page(connection.clone())], "50").await;
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{connection}: {}",
+            stderr_of(&out)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_callers_limit_reached_on_a_faulty_page_exits_zero() {
+    // A page with no list of records cannot reach a limit, so the cursor
+    // and page data faults are the ones to pin.
+    for page_info in [
+        json!({"hasNextPage": true}),
+        json!({"hasNextPage": true, "endCursor": ""}),
+        json!({}),
+        Value::Null,
+    ] {
+        let out = list_issues(vec![one_issue(page_info.clone())], "1").await;
+
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{page_info}: {}",
+            stderr_of(&out)
+        );
+        assert_eq!(ids(&stdout_of(&out)), ["issue_01"], "{page_info}");
+    }
 }
