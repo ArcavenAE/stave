@@ -2187,7 +2187,7 @@ fn framework_filter(spec: &KindSpec, framework: Option<&str>) -> anyhow::Result<
     let Some(framework) = framework else {
         return Ok(None);
     };
-    // The API would answer an empty id with no records and no error.
+    // An empty id is refused here, before a request is made.
     if framework.trim().is_empty() {
         return Err(anyhow!("--framework needs an id, and this one is empty"));
     }
