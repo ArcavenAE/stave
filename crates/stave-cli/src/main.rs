@@ -11,8 +11,8 @@
 //! stdout carries the contract (JSONL records, GraphQL documents, JSON
 //! payloads). Prose, prompts, and diagnostics go to stderr. Exit codes:
 //! 0 success, 1 operation failure, 2 argv/usage error, 3 a partial answer:
-//! what was read is written, but the list stopped before its end, or a
-//! list nested inside a record is cut or may be.
+//! what was read is written, but the list stopped before its end or did not
+//! show that it ended, or a list nested inside a record is cut or may be.
 
 #![forbid(unsafe_code)]
 
@@ -529,8 +529,9 @@ struct ApiArgs {
                   stave pages the underlying GraphQL connection until --limit records are \
                   emitted or the connection runs out, sharing one audit trace across the \
                   pages of a single call. If it stops before either, because the server \
-                  repeats a cursor or keeps sending empty pages, what was read is still \
-                  written and the exit status is 3.\n\n\
+                  repeats a cursor, keeps sending empty pages, or sends a response that \
+                  does not show the list is finished, what was read is still written and \
+                  the exit status is 3.\n\n\
                   A list nested inside a record (a framework's controls) is not paged. If \
                   one has more than stave received, or may have, the records are still \
                   written, stderr names each such list, and the exit status is 3.\n\n\
@@ -2280,9 +2281,16 @@ async fn stream_kind(
             .await
             .map_err(|e| anyhow!("{e}"))?;
 
-        let items: Vec<Value> = kinds::extract_items(&data, Some(op.root_field))
-            .map(<[Value]>::to_vec)
-            .unwrap_or_default();
+        let nodes = kinds::extract_items(&data, Some(op.root_field));
+        let has_nodes = nodes.is_some();
+        if !has_nodes && emitted < limit {
+            eprintln!(
+                "stave: {}: the response has no list of records. The read is incomplete.",
+                op.root_field
+            );
+            stopped_early = true;
+        }
+        let items: Vec<Value> = nodes.map(<[Value]>::to_vec).unwrap_or_default();
         let page_len = items.len();
 
         for item in items {
@@ -2353,9 +2361,24 @@ async fn stream_kind(
                 }
                 after = Some(cursor);
             }
-            None => break,
+            None => {
+                // A missing list was reported above.
+                if has_nodes && emitted < limit {
+                    if let Some(fault) = page_fault(&data, op.root_field) {
+                        eprintln!(
+                            "stave: {}: {fault}; stopping after {emitted} record(s). The read is \
+                             incomplete.",
+                            op.root_field
+                        );
+                        stopped_early = true;
+                    }
+                }
+                break;
+            }
         }
     }
+    // Pages fetched up to the caller's own limit are the whole answer.
+    let stopped_early = stopped_early && emitted < limit;
     if stopped_early || cut > 0 {
         return Err(PartialRead { stopped_early, cut }.into());
     }
@@ -2415,6 +2438,21 @@ fn cut_lists(item: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Why a connection with no cursor to follow does not show that it is
+/// finished, or `None` when it says it has no other page.
+fn page_fault(data: &Value, root_field: &str) -> Option<&'static str> {
+    let more = data
+        .get(root_field)
+        .and_then(|connection| connection.get("pageInfo"))
+        .and_then(|page| page.get("hasNextPage"))
+        .and_then(Value::as_bool);
+    match more {
+        Some(false) => None,
+        Some(true) => Some("the response says there is another page but gives no cursor"),
+        None => Some("the response does not say whether there is another page"),
+    }
+}
+
 /// The connection's `endCursor`, but only while it has another page.
 fn next_cursor(data: &Value, root_field: &str) -> Option<String> {
     let page_info = data.get(root_field)?.get("pageInfo")?;
@@ -2424,6 +2462,7 @@ fn next_cursor(data: &Value, root_field: &str) -> Option<String> {
     page_info
         .get("endCursor")
         .and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty())
         .map(str::to_string)
 }
 

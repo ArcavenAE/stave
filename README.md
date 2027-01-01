@@ -82,8 +82,9 @@ stave api --query ./my-query.graphql --vars '{"first": 5}'   # schema-checked es
 
 Exit status: `0` success, `1` operation failure, `2` usage error, `3` for
 `list` and `search` when what was read is written but is not the whole
-answer. Either the list stopped before its end (the server repeated a cursor
-or sent too many empty pages), or a list nested inside a record (a
+answer. Either the list stopped before its end (the server repeated a cursor,
+sent too many empty pages, or sent a response with no list, no usable page
+data or no cursor for the next page), or a list nested inside a record (a
 framework's controls) is cut, or may be. stderr gives the reason, names each
 such nested list and, when the response allows it, how many items are
 missing. Reaching `--limit` is not a partial answer.
