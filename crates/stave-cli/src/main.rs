@@ -2344,8 +2344,9 @@ async fn stream_kind(
 /// `nodes` and no key beyond `nodes`, `pageInfo` and `totalCount`, so a JSON
 /// blob with its own `nodes` key is left alone. It is cut when `hasNextPage`
 /// is true or `totalCount` is above the nodes received, and may be cut when
-/// the page data is missing or malformed. Only fields directly on the record
-/// are looked at; no curated query nests a list deeper.
+/// the page data is missing or malformed, or when there is no `nodes` array
+/// and no `totalCount` of 0 to say the list is empty. Only fields directly on
+/// the record are looked at; no curated query nests a list deeper.
 fn cut_lists(item: &Value) -> Vec<String> {
     let Some(fields) = item.as_object() else {
         return Vec::new();
@@ -2361,13 +2362,10 @@ fn cut_lists(item: &Value) -> Vec<String> {
                 return None;
             }
             // A null or absent `nodes` is nothing received.
-            let received = list
-                .get("nodes")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let missing = list
-                .get("totalCount")
-                .and_then(Value::as_u64)
+            let nodes = list.get("nodes").and_then(Value::as_array);
+            let received = nodes.map_or(0, Vec::len);
+            let total = list.get("totalCount").and_then(Value::as_u64);
+            let missing = total
                 .and_then(|total| total.checked_sub(received as u64))
                 .filter(|n| *n > 0);
             let more = list
@@ -2381,6 +2379,9 @@ fn cut_lists(item: &Value) -> Vec<String> {
                 )),
                 (None, None) => Some(format!(
                     "{name} may be cut: {received} received, page data missing or malformed"
+                )),
+                (None, Some(false)) if nodes.is_none() && total != Some(0) => Some(format!(
+                    "{name} may be cut: nothing received, and nothing says the list is empty"
                 )),
                 (None, Some(false)) => None,
             }
